@@ -562,8 +562,22 @@ func (u *PodsUIModel) renderPodBlock(pod *Pod, selected bool, nodeAliases map[st
 	}
 	dotMark := lipgloss.NewStyle().Foreground(dot).Render("●")
 
+	prefix := leftBar + dotMark + "  "
+	suffix := "   " + statusTxt + "  " + nodeTxt + restartsTxt
+	if contentWidth > 0 {
+		nameWidth := contentWidth - ansi.StringWidth(prefix) - ansi.StringWidth(suffix)
+		if nameWidth < 12 && u.showDetails && pod.NodeName() != "" {
+			nodeTxt = "·  " + lipgloss.NewStyle().Foreground(podsSurfaceMuted).Render(nodeAlias(nodeAliases, pod.NodeName()))
+			suffix = "   " + statusTxt + "  " + nodeTxt + restartsTxt
+			nameWidth = contentWidth - ansi.StringWidth(prefix) - ansi.StringWidth(suffix)
+		}
+		if nameWidth > 0 {
+			nameRender = ansi.Truncate(nameRender, nameWidth, "…")
+		}
+	}
+
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s%s  %s   %s  %s%s\n", leftBar, dotMark, nameRender, statusTxt, nodeTxt, restartsTxt)
+	fmt.Fprintln(&b, prefix+nameRender+suffix)
 
 	usage := pod.Usage()
 	requested := pod.Requested()

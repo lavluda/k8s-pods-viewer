@@ -54,6 +54,22 @@ func TestFormatResourceQuantity(t *testing.T) {
 	}
 }
 
+func TestPodRowKeepsStatusAndNodeVisibleWithLongName(t *testing.T) {
+	uiModel := newPodsUIModelForSelectionTest(t)
+	pod := NewPod(&v1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: strings.Repeat("worker-", 10) + "abc"},
+		Spec:       v1.PodSpec{NodeName: "node-a"},
+		Status:     v1.PodStatus{Phase: v1.PodRunning},
+	})
+
+	const width = 43
+	block := uiModel.renderPodBlock(pod, true, map[string]string{"node-a": "node-1"}, width)
+	first, _, _ := strings.Cut(ansi.Strip(block), "\n")
+	if ansi.StringWidth(first) > width || !strings.Contains(first, "…   Running  ·  node-1") {
+		t.Fatalf("pod row did not preserve status and node within %d columns: %q", width, first)
+	}
+}
+
 func TestPodsUIModelViewShowsTransientStatus(t *testing.T) {
 	style, err := ParseStyle("#04B575,#FFFF00,#FF0000")
 	if err != nil {
