@@ -335,10 +335,64 @@ func TestPopupOverlayStaysInLeftPaneForMultiColumnLayout(t *testing.T) {
 		t.Fatalf("sidebar missing while popup is open\n%s", outWithPopup)
 	}
 
-	uiModel.actionMenuOpen = false
-	outWithout := uiModel.View()
-	uiModel.actionMenuOpen = true
-	if strings.Count(outWithPopup, "\n") != strings.Count(outWithout, "\n") {
-		t.Fatalf("popup changed line count in multi-column mode")
+	if !strings.Contains(outWithPopup, "esc close") {
+		t.Fatalf("popup clipped in multi-column mode\n%s", outWithPopup)
+	}
+	if lines := strings.Count(outWithPopup, "\n") + 1; lines > uiModel.height {
+		t.Fatalf("popup made the view %d lines, taller than the %d-line terminal", lines, uiModel.height)
+	}
+}
+
+// TestPopupOverlayIsNotClipped verifies every action stays visible when the pod
+// list is shorter than the popup or the selected pod is near the bottom.
+func TestPopupOverlayIsNotClipped(t *testing.T) {
+	style, err := ParseStyle("#04B575,#FFFF00,#FF0000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		pods     int
+		moveDown int
+		height   int
+	}{
+		{name: "short list", pods: 1, height: 40},
+		{name: "last pod of a full list", pods: 7, moveDown: 6, height: 40},
+		{name: "short list in a small terminal", pods: 1, height: 28},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			uiModel := NewPodsUIModel("name=asc", style)
+			uiModel.width = 180
+			uiModel.height = tc.height
+			uiModel.SetResources([]string{string(v1.ResourceCPU), string(v1.ResourceMemory)})
+			controller := true
+			for i := 0; i < tc.pods; i++ {
+				uiModel.Cluster().AddPod(NewPod(&v1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Namespace: "default",
+						Name:      fmt.Sprintf("api-%d", i),
+						OwnerReferences: []metav1.OwnerReference{{
+							Kind: "StatefulSet", Name: "api", Controller: &controller,
+						}},
+					},
+					Spec:   v1.PodSpec{Containers: []v1.Container{{Name: "app"}}},
+					Status: v1.PodStatus{Phase: v1.PodRunning},
+				}))
+			}
+			for i := 0; i < tc.moveDown; i++ {
+				uiModel.Update(tea.KeyMsg{Type: tea.KeyDown})
+			}
+			uiModel.Update(tea.KeyMsg{Type: tea.KeyEnter})
+
+			out := ansi.Strip(uiModel.View())
+			for _, want := range []string{"POD ACTIONS", "Describe", "Scale +1", "Kill Pod", "esc close"} {
+				if !strings.Contains(out, want) {
+					t.Errorf("popup is missing %q\n%s", want, out)
+				}
+			}
+			if lines := strings.Count(out, "\n") + 1; lines > tc.height {
+				t.Errorf("view is %d lines, taller than the %d-line terminal", lines, tc.height)
+			}
+		})
 	}
 }

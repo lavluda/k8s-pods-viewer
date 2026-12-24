@@ -240,7 +240,7 @@ func (u *PodsUIModel) View() string {
 	combinedBody := u.combineWithNodeUsagePanel(body.String(), stats.Nodes, state.visiblePods, state.filteredPods, state.nodeAliases)
 
 	// Paint the action popup as a floating overlay on the combined body so the
-	// pod list height and the sidebar both remain completely unchanged.
+	// sidebar stays visible. The body only grows when it is shorter than the popup.
 	if (u.actionMenuOpen || u.containerMenuOpen || u.confirmActionOpen) && state.selectedPod != nil {
 		const popupWidth = 46
 		leftWidth := u.leftPaneWidth()
@@ -249,6 +249,9 @@ func (u *PodsUIModel) View() string {
 		}
 		startRow, startCol := u.actionPopoverPosition(state, popupWidth, leftWidth)
 		popup := u.renderActionPopover(state.selectedPod, popupWidth)
+		footerLines := strings.Count(strings.TrimRight(footer.String(), "\n"), "\n") + 1
+		maxBodyLines := u.height - strings.Count(header+"\n", "\n") - footerLines
+		combinedBody, startRow = fitOverlay(combinedBody, popup, startRow, maxBodyLines)
 		combinedBody = overlayAt(combinedBody, popup, startRow, startCol)
 	}
 
@@ -2173,6 +2176,23 @@ func quantityPct(used resource.Quantity, alloc resource.Quantity) float64 {
 		return 0
 	}
 	return used.AsApproximateFloat64() / allocFloat
+}
+
+// fitOverlay makes room for the whole overlay: it moves the overlay up, then pads
+// the background up to maxLines. A terminal too short for both still clips it.
+func fitOverlay(background, overlay string, startRow, maxLines int) (string, int) {
+	background = strings.TrimRight(background, "\n")
+	bgLines := strings.Count(background, "\n") + 1
+	ovLines := strings.Count(strings.TrimRight(overlay, "\n"), "\n") + 1
+
+	// Row 2 keeps the panel title and first group header visible.
+	startRow = min(startRow, max(2, bgLines-ovLines))
+	if want := min(startRow+ovLines, maxLines); want > bgLines {
+		// The space stops overlayAt from trimming the padding as trailing newlines.
+		background += strings.Repeat("\n ", want-bgLines)
+		bgLines = want
+	}
+	return background + "\n", min(startRow, max(0, bgLines-ovLines))
 }
 
 // overlayAt paints overlay on top of background starting at (startRow, startCol)
