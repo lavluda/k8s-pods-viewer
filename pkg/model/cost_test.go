@@ -83,6 +83,9 @@ func TestClusterCostReportsPartialAndUnavailablePricing(t *testing.T) {
 	if got := cost.costSubLine(); got != "waiting for prices…" {
 		t.Fatalf("costSubLine() = %q, want the waiting message", got)
 	}
+	if got := cost.costBreakdown(); got != "waiting for prices…\nUnpriced 2" {
+		t.Fatalf("costBreakdown() = %q, want two unpriced nodes", got)
+	}
 
 	uiModel.SetPricing(&pricing.Static{Reason: "no AWS credentials"})
 	if got := uiModel.clusterCost(nodes).costSubLine(); got != "no AWS credentials" {
@@ -150,7 +153,8 @@ func TestHeaderWrapsKpiTilesInsteadOfHidingCost(t *testing.T) {
 			t.Fatalf("View() missing %q at 80 columns\n%s", want, out)
 		}
 	}
-	header := ansi.Strip(uiModel.renderHeader(uiModel.cluster.Stats(), nil, nil))
+	stats := uiModel.cluster.Stats()
+	header := ansi.Strip(uiModel.renderHeader(stats, nil, nil, uiModel.clusterCost(stats.Nodes)))
 	for i, line := range strings.Split(header, "\n") {
 		if w := ansi.StringWidth(line); w > uiModel.width {
 			t.Fatalf("header line %d wider than terminal (%d > %d): %q", i, w, uiModel.width, line)
@@ -175,7 +179,7 @@ func TestHeaderShowsCostTileBesideClusterMemory(t *testing.T) {
 	}
 
 	out := ansi.Strip(uiModel.View())
-	for _, want := range []string{"CLUSTER MEMORY", "CLUSTER COST", "$0.29/hr", "$209/mo · 2/2 nodes priced"} {
+	for _, want := range []string{"CLUSTER MEMORY", "CLUSTER COST", "$0.29/hr", "$209/mo · 2/2 priced", "Spot 1 · $0.07/hr", "On-demand 1 · $0.21/hr"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("View() missing %q\n%s", want, out)
 		}
@@ -189,6 +193,11 @@ func TestHeaderShowsCostTileBesideClusterMemory(t *testing.T) {
 	if headerLine := strings.Split(out, "\n")[1]; !strings.Contains(headerLine, "CLUSTER MEMORY") || !strings.Contains(headerLine, "CLUSTER COST") {
 		t.Fatalf("cost tile is not on the KPI strip row: %q", headerLine)
 	}
+	stats := uiModel.Cluster().Stats()
+	header := ansi.Strip(uiModel.renderHeader(stats, nil, nil, uiModel.clusterCost(stats.Nodes)))
+	if got := renderedLineCount(header); got != 5 {
+		t.Fatalf("header uses %d lines, want one top bar and four KPI lines\n%s", got, header)
+	}
 	for i, line := range strings.Split(out, "\n") {
 		if w := ansi.StringWidth(line); w > uiModel.width+2 {
 			t.Fatalf("line %d wider than terminal (%d > %d): %q", i, w, uiModel.width+2, line)
@@ -196,6 +205,76 @@ func TestHeaderShowsCostTileBesideClusterMemory(t *testing.T) {
 	}
 	if testing.Verbose() {
 		fmt.Println(out)
+	}
+}
+
+type testFallbackPricing struct {
+	*pricing.Static
+}
+
+func (testFallbackPricing) SpotFallbackReason(pricing.NodeSpec) string {
+	return "pricing access denied"
+}
+
+func TestCostBreakdownAdaptsToTerminalWidth(t *testing.T) {
+	uiModel := costTestModel(t)
+	uiModel.width = 80
+	uiModel.SetResources([]string{string(v1.ResourceCPU), string(v1.ResourceMemory)})
+	prices := staticPrices()
+	prices.OnDemand["m5.large"] = 0.107
+	uiModel.SetPricing(testFallbackPricing{prices})
+	nodes := append(eksFleetNodes(),
+		fleetTestNode("spot-fallback", "aws:///eu-west-1b/i-0ccc", map[string]string{
+			"node.kubernetes.io/instance-type": "m5.large",
+			"topology.kubernetes.io/zone":      "eu-west-1b",
+			"karpenter.sh/capacity-type":       "spot",
+		}, v1.NodeSystemInfo{}),
+		fleetTestNode("unpriced", "aws:///eu-west-1b/i-0ddd", nil, v1.NodeSystemInfo{}),
+	)
+	for _, node := range nodes {
+		uiModel.Cluster().AddNode(node)
+	}
+
+	out := ansi.Strip(uiModel.View())
+	if !strings.Contains(out, "$0.39/hr partial") || !strings.Contains(out, "3/4 priced") || strings.Contains(out, "Unpriced") {
+		t.Fatalf("narrow View() should show only the cost summary\n%s", out)
+	}
+	stats := uiModel.Cluster().Stats()
+	header := func() int {
+		return renderedLineCount(uiModel.renderHeader(stats, nil, nil, uiModel.clusterCost(stats.Nodes)))
+	}
+	if got := header(); got != 9 {
+		t.Fatalf("narrow header uses %d lines, want 9", got)
+	}
+	uiModel.showDetails = true
+	uiModel.height = 24
+	if got := header(); got != 9 {
+		t.Fatalf("short-terminal header uses %d lines with details on, want 9", got)
+	}
+
+	uiModel.height = 44
+	out = ansi.Strip(uiModel.View())
+	for _, want := range []string{
+		"$0.39/hr partial", "3/4 nodes", "priced",
+		"Spot 1 · $0.07/hr", "On-demand 1 · $0.21/hr",
+		"Spot at on-demand 1", "$0.11/hr", "Unpriced 1", "pricing access denied",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("View() missing %q\n%s", want, out)
+		}
+	}
+
+	uiModel.showDetails = false
+	uiModel.width = 190
+	out = ansi.Strip(uiModel.View())
+	for _, want := range []string{
+		"NODE PRESSURE", "Spot 1 · $0.07/hr", "On-demand 1 · $0.21/hr",
+		"Spot at on-demand 1 · $0.11/hr", "Unpriced 1",
+		"0 pods $0.11/hr on-demand fallback", "0 pods Unpriced", "Spot fallback · pricing access denied",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("wide View() missing %q\n%s", want, out)
+		}
 	}
 }
 
@@ -265,6 +344,7 @@ func TestFooterShowsCostShortcutAndWraps(t *testing.T) {
 
 func TestFormatUSDHelpers(t *testing.T) {
 	hourly := map[float64]string{
+		0.0025: "$0.0025/hr",
 		0.29:   "$0.29/hr",
 		12.345: "$12.3/hr",
 		250.4:  "$250/hr",

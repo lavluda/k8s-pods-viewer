@@ -161,33 +161,46 @@ func TestProviderPricesOnDemandNodeAfterRefresh(t *testing.T) {
 	}
 }
 
-func TestProviderPricesSpotNodePerZone(t *testing.T) {
+func TestProviderPricesSpotNodePerZoneAndOS(t *testing.T) {
 	now := time.Now()
 	pricingClient := &fakePricing{docs: []string{priceListDoc("0.1070")}}
 	spotClient := &fakeSpot{history: []ec2types.SpotPrice{
 		{
-			AvailabilityZone: aws.String("eu-west-1a"),
-			InstanceType:     ec2types.InstanceType("m5.large"),
-			SpotPrice:        aws.String("0.0400"),
-			Timestamp:        aws.Time(now.Add(-30 * time.Minute)),
+			AvailabilityZone:   aws.String("eu-west-1a"),
+			InstanceType:       ec2types.InstanceType("m5.large"),
+			ProductDescription: ec2types.RIProductDescription("Linux/UNIX"),
+			SpotPrice:          aws.String("0.0400"),
+			Timestamp:          aws.Time(now.Add(-30 * time.Minute)),
 		},
 		{
-			AvailabilityZone: aws.String("eu-west-1a"),
-			InstanceType:     ec2types.InstanceType("m5.large"),
-			SpotPrice:        aws.String("0.0310"),
-			Timestamp:        aws.Time(now),
+			AvailabilityZone:   aws.String("eu-west-1a"),
+			InstanceType:       ec2types.InstanceType("m5.large"),
+			ProductDescription: ec2types.RIProductDescription("Linux/UNIX"),
+			SpotPrice:          aws.String("0.0310"),
+			Timestamp:          aws.Time(now),
 		},
 		{
-			AvailabilityZone: aws.String("eu-west-1b"),
-			InstanceType:     ec2types.InstanceType("m5.large"),
-			SpotPrice:        aws.String("0.0450"),
-			Timestamp:        aws.Time(now),
+			AvailabilityZone:   aws.String("eu-west-1b"),
+			InstanceType:       ec2types.InstanceType("m5.large"),
+			ProductDescription: ec2types.RIProductDescription("Linux/UNIX"),
+			SpotPrice:          aws.String("0.0450"),
+			Timestamp:          aws.Time(now),
+		},
+		{
+			AvailabilityZone:   aws.String("eu-west-1a"),
+			InstanceType:       ec2types.InstanceType("m5.large"),
+			ProductDescription: ec2types.RIProductDescription("Windows"),
+			SpotPrice:          aws.String("0.0890"),
+			Timestamp:          aws.Time(now.Add(time.Second)),
 		},
 	}}
 	p := testProvider(t, pricingClient, spotClient)
 
 	zoneA := viewerpricing.NodeSpec{InstanceType: "m5.large", Zone: "eu-west-1a", CapacityType: "spot", OS: "linux"}
 	zoneB := viewerpricing.NodeSpec{InstanceType: "m5.large", Zone: "eu-west-1b", CapacityType: "spot", OS: "linux"}
+	windows := zoneA
+	windows.OS = "windows"
+	p.HourlyPrice(windows)
 	p.HourlyPrice(zoneA)
 	p.HourlyPrice(zoneB)
 	p.refresh(context.Background())
@@ -197,6 +210,9 @@ func TestProviderPricesSpotNodePerZone(t *testing.T) {
 	}
 	if price, ok := p.HourlyPrice(zoneB); !ok || price != 0.045 {
 		t.Fatalf("zone b price = %v, %v; want 0.045, true", price, ok)
+	}
+	if price, ok := p.HourlyPrice(windows); !ok || price != 0.089 {
+		t.Fatalf("Windows price = %v, %v; want 0.089, true", price, ok)
 	}
 	if spotClient.calls != 1 {
 		t.Fatalf("DescribeSpotPriceHistory calls = %d, want 1 (batched per region)", spotClient.calls)
@@ -215,13 +231,120 @@ func TestProviderFallsBackToOnDemandWhenSpotUnknown(t *testing.T) {
 	p.HourlyPrice(spec)
 	p.refresh(context.Background())
 
-	price, ok := p.HourlyPrice(spec)
-	if !ok || price != 0.107 {
-		t.Fatalf("HourlyPrice() = %v, %v; want the on-demand ceiling 0.107, true", price, ok)
+	price, ok, fallback := p.HourlyPriceWithFallback(spec)
+	if !ok || !fallback || price != 0.107 {
+		t.Fatalf("HourlyPriceWithFallback() = %v, %v, %v; want 0.107, true, true", price, ok, fallback)
 	}
 	// Something is priced, so the tile shows a number rather than a reason.
 	if got := p.Unavailable(); got != "" {
 		t.Fatalf("Unavailable() = %q, want empty while a price is known", got)
+	}
+	if got := p.SpotFallbackReason(spec); got != "pricing access denied" {
+		t.Fatalf("SpotFallbackReason() = %q, want pricing access denied", got)
+	}
+	spotClient.err = nil
+	clear(p.retry)
+	p.refresh(context.Background())
+	if got := p.SpotFallbackReason(spec); got != "no Spot rate returned by AWS" {
+		t.Fatalf("SpotFallbackReason() = %q, want a missing-rate reason", got)
+	}
+	spotClient.history = []ec2types.SpotPrice{{
+		AvailabilityZone:   aws.String(spec.Zone),
+		InstanceType:       ec2types.InstanceType(spec.InstanceType),
+		ProductDescription: ec2types.RIProductDescription("Linux/UNIX"),
+		SpotPrice:          aws.String("0.0310"),
+	}}
+	clear(p.retry)
+	p.refresh(context.Background())
+	if price, known, fallback := p.HourlyPriceWithFallback(spec); !known || fallback || price != 0.031 {
+		t.Fatalf("recovered Spot rate = %v, %v, %v; want 0.031, true, false", price, known, fallback)
+	}
+	if got := p.SpotFallbackReason(spec); got != "" {
+		t.Fatalf("SpotFallbackReason() after recovery = %q, want empty", got)
+	}
+	if pricingClient.calls != 1 {
+		t.Fatalf("GetProducts called %d times during Spot retries, want 1", pricingClient.calls)
+	}
+}
+
+func TestProviderBacksOffFailedLookups(t *testing.T) {
+	spec := viewerpricing.NodeSpec{InstanceType: "m5.large", Zone: "eu-west-1a", CapacityType: "spot", OS: "linux"}
+	for name, pricingClient := range map[string]*fakePricing{
+		"denied":           {err: errors.New("AccessDeniedException")},
+		"no matching rate": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spotClient := &fakeSpot{}
+			p := testProvider(t, pricingClient, spotClient)
+			for range 20 {
+				p.HourlyPrice(spec)
+				p.refresh(context.Background())
+			}
+			if pricingClient.calls != 1 || spotClient.calls != 1 {
+				t.Fatalf("calls during backoff = %d on-demand, %d Spot; want 1 each", pricingClient.calls, spotClient.calls)
+			}
+
+			key := onDemandKey(spec)
+			for _, want := range []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, maxRetryWait, maxRetryWait} {
+				p.retry[key] = backoff{wait: p.retry[key].wait}
+				p.refresh(context.Background())
+				if got := p.retry[key].wait; got != want {
+					t.Fatalf("retry wait = %v, want %v", got, want)
+				}
+			}
+
+			pricingClient.err, pricingClient.docs = nil, []string{priceListDoc("0.1070")}
+			clear(p.retry)
+			p.refresh(context.Background())
+			if price, ok := p.HourlyPrice(spec); !ok || price != 0.107 {
+				t.Fatalf("HourlyPrice() after recovery = %v, %v; want 0.107, true", price, ok)
+			}
+			if _, waiting := p.retry[key]; waiting {
+				t.Fatal("backoff was not cleared after a successful lookup")
+			}
+		})
+	}
+}
+
+func TestProviderStopsTrustingOldSpotPrice(t *testing.T) {
+	spec := viewerpricing.NodeSpec{InstanceType: "m5.large", Zone: "eu-west-1a", CapacityType: "spot", OS: "linux"}
+	spotClient := &fakeSpot{err: errors.New("api error ExpiredToken: The security token included in the request is expired")}
+	p := testProvider(t, &fakePricing{docs: []string{priceListDoc("0.1070")}}, spotClient)
+
+	p.spot[spotKey(spec)] = entry{price: 0.031, refreshed: time.Now().Add(-spotTTL - time.Minute)}
+	p.HourlyPrice(spec)
+	p.refresh(context.Background())
+	if price, _, fallback := p.HourlyPriceWithFallback(spec); price != 0.031 || fallback {
+		t.Fatalf("recent Spot rate = %v, fallback %v; want 0.031 to survive one failed refresh", price, fallback)
+	}
+
+	p.spot[spotKey(spec)] = entry{price: 0.031, refreshed: time.Now().Add(-spotMaxAge)}
+	if price, ok, fallback := p.HourlyPriceWithFallback(spec); !ok || !fallback || price != 0.107 {
+		t.Fatalf("old Spot rate = %v, %v, %v; want the 0.107 fallback", price, ok, fallback)
+	}
+	if got := p.SpotFallbackReason(spec); got != "AWS credentials expired" {
+		t.Fatalf("SpotFallbackReason() = %q, want AWS credentials expired", got)
+	}
+}
+
+func TestProviderStopsRefreshingNodesNoLongerLookedUp(t *testing.T) {
+	spec := viewerpricing.NodeSpec{InstanceType: "m5.large", Zone: "eu-west-1a", OS: "linux"}
+	pricingClient := &fakePricing{docs: []string{priceListDoc("0.1070")}}
+	p := testProvider(t, pricingClient, nil)
+
+	p.HourlyPrice(spec)
+	p.refresh(context.Background())
+	p.onDemand[onDemandKey(spec)] = entry{price: 0.107}
+	p.tracked[cacheSpec(spec)] = time.Now().Add(-activeWindow - time.Second)
+	p.refresh(context.Background())
+	if pricingClient.calls != 1 {
+		t.Fatalf("GetProducts calls = %d after lookups stopped, want 1", pricingClient.calls)
+	}
+
+	p.HourlyPrice(spec)
+	p.refresh(context.Background())
+	if pricingClient.calls != 2 {
+		t.Fatalf("GetProducts calls = %d after lookups resumed, want 2", pricingClient.calls)
 	}
 }
 

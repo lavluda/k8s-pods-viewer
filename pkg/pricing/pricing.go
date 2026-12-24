@@ -76,6 +76,17 @@ type Provider interface {
 	Unavailable() string
 }
 
+// FallbackProvider reports whether a known price uses the on-demand rate for a Spot node.
+type FallbackProvider interface {
+	Provider
+	HourlyPriceWithFallback(spec NodeSpec) (price float64, known, spotFallback bool)
+}
+
+// SpotFallbackReporter describes why the Spot rate for a node is unavailable.
+type SpotFallbackReporter interface {
+	SpotFallbackReason(spec NodeSpec) string
+}
+
 // RegionFromZone turns an availability zone into its region by dropping the
 // trailing zone letter, e.g. `eu-west-1a` becomes `eu-west-1`. Local zones such
 // as `us-west-2-lax-1a` keep their prefix, which is what the pricing APIs use.
@@ -105,16 +116,22 @@ type Static struct {
 
 // HourlyPrice implements Provider.
 func (s *Static) HourlyPrice(spec NodeSpec) (float64, bool) {
+	price, known, _ := s.HourlyPriceWithFallback(spec)
+	return price, known
+}
+
+// HourlyPriceWithFallback implements FallbackProvider.
+func (s *Static) HourlyPriceWithFallback(spec NodeSpec) (float64, bool, bool) {
 	if !spec.Priceable() {
-		return 0, false
+		return 0, false, false
 	}
 	if spec.Spot() {
 		if price, ok := s.Spot[spec.InstanceType]; ok {
-			return price, true
+			return price, true, false
 		}
 	}
 	price, ok := s.OnDemand[spec.InstanceType]
-	return price, ok
+	return price, ok, ok && spec.Spot()
 }
 
 // Unavailable implements Provider.

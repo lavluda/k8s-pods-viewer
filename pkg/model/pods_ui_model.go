@@ -216,8 +216,9 @@ func (u *PodsUIModel) View() string {
 
 	stats := u.cluster.Stats()
 	state := u.buildPodListState()
+	cost := u.clusterCost(stats.Nodes)
 
-	header := u.renderHeader(stats, state.visiblePods, state.filteredPods)
+	header := u.renderHeader(stats, state.visiblePods, state.filteredPods, cost)
 
 	var body strings.Builder
 	if len(state.filteredPods) == 0 {
@@ -237,7 +238,7 @@ func (u *PodsUIModel) View() string {
 	fmt.Fprintln(&footer, u.paginator.View())
 	u.writeFooter(&footer)
 
-	combinedBody := u.combineWithNodeUsagePanel(body.String(), stats.Nodes, state.visiblePods, state.filteredPods, state.nodeAliases)
+	combinedBody := u.combineWithNodeUsagePanel(body.String(), stats.Nodes, state.visiblePods, state.filteredPods, state.nodeAliases, cost)
 
 	// Paint the action popup as a floating overlay on the combined body so the
 	// sidebar stays visible. The body only grows when it is shorter than the popup.
@@ -310,10 +311,10 @@ func (u *PodsUIModel) currentStatus() string {
 
 // renderHeader paints the Direction-B top bar (logo, ctx/ns, filter, time)
 // followed by a compact one-line KPI strip.
-func (u *PodsUIModel) renderHeader(stats Stats, visiblePods []*Pod, filteredPods []*Pod) string {
+func (u *PodsUIModel) renderHeader(stats Stats, visiblePods []*Pod, filteredPods []*Pod, cost ClusterCost) string {
 	headerWidth := u.headerWidth()
 	topBar := u.renderTopBar(headerWidth)
-	kpis := u.renderKpiStrip(stats, visiblePods, filteredPods, headerWidth)
+	kpis := u.renderKpiStrip(stats, visiblePods, filteredPods, headerWidth, cost)
 	return strings.TrimRight(topBar+"\n"+kpis, "\n")
 }
 
@@ -369,7 +370,7 @@ func (u *PodsUIModel) renderTopBar(width int) string {
 // value + sub-text), then bottom border.  Each tile is joined side-by-side
 // with lipgloss.JoinHorizontal so multi-line blocks align automatically.
 // The "Shown: N" literal is kept so tests/scripts that grep for it still work.
-func (u *PodsUIModel) renderKpiStrip(stats Stats, visiblePods []*Pod, filteredPods []*Pod, width int) string {
+func (u *PodsUIModel) renderKpiStrip(stats Stats, visiblePods []*Pod, filteredPods []*Pod, width int, cost ClusterCost) string {
 	unhealthy := countUnhealthyPods(visiblePods)
 	warn, crit := splitUnhealthy(visiblePods)
 
@@ -412,14 +413,26 @@ func (u *PodsUIModel) renderKpiStrip(stats Stats, visiblePods []*Pod, filteredPo
 	// Cost sits beside the cluster resource tiles; it is omitted while the tile is
 	// disabled, and the `$` shortcut can show it without restarting the app.
 	if u.CostEnabled() {
-		cost := u.clusterCost(stats.Nodes)
 		value := "n/a"
 		fg := podsSurfaceDim
 		if cost.Known() {
 			value = formatHourlyUSD(cost.HourlyUSD)
 			fg = lipgloss.Color(u.style.greenHex)
+			if cost.PricedNodes < cost.TotalNodes {
+				value += " partial"
+			}
+			if cost.PricedNodes < cost.TotalNodes || cost.spotFallback.count > 0 {
+				fg = lipgloss.Color(u.style.yellowHex)
+			}
 		}
-		specs = append(specs, kpiSpec{"CLUSTER COST", value, cost.costSubLine(), fg})
+		summary := cost.costSubLine()
+		// Without the side panel the breakdown would push pods off a short screen.
+		if u.rightPaneWidth() == 0 && u.showDetails && u.height >= 40 {
+			summary = cost.costBreakdown()
+		} else if cost.Known() {
+			summary = fmt.Sprintf("%s · %d/%d priced", formatMonthlyUSD(cost.MonthlyUSD), cost.PricedNodes, cost.TotalNodes)
+		}
+		specs = append(specs, kpiSpec{"CLUSTER COST", value, summary, fg})
 	}
 
 	n := len(specs)
@@ -468,7 +481,11 @@ func (u *PodsUIModel) renderKpiStrip(stats Stats, visiblePods []*Pod, filteredPo
 		tiles := make([]string, 0, end-start)
 		for _, s := range specs[start:end] {
 			valueLine := lipgloss.NewStyle().Foreground(s.fg).Bold(true).Render(s.value)
-			subLine := lipgloss.NewStyle().Foreground(podsSurfaceDim).Render(s.sub)
+			sub := s.sub
+			if strings.Contains(sub, "\n") {
+				sub = ansi.Wordwrap(sub, tileWidth-4, "")
+			}
+			subLine := lipgloss.NewStyle().Foreground(podsSurfaceDim).Render(sub)
 			tiles = append(tiles, renderPanel(tileWidth, s.label, "", valueLine+"\n"+subLine, podsPanelBorder))
 		}
 
@@ -1054,7 +1071,7 @@ func (u *PodsUIModel) handleFilteringKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return u, cmd
 }
 
-func (u *PodsUIModel) combineWithNodeUsagePanel(left string, nodes []*Node, pods []*Pod, filteredPods []*Pod, nodeAliases map[string]string) string {
+func (u *PodsUIModel) combineWithNodeUsagePanel(left string, nodes []*Node, pods []*Pod, filteredPods []*Pod, nodeAliases map[string]string, cost ClusterCost) string {
 	if u.width > 0 && u.width < 150 {
 		return left
 	}
@@ -1063,7 +1080,7 @@ func (u *PodsUIModel) combineWithNodeUsagePanel(left string, nodes []*Node, pods
 	}
 
 	rightWidth := u.rightPaneWidth()
-	nodeSection := u.renderNodeUsagePanel(nodes, pods, nodeAliases, rightWidth)
+	nodeSection := u.renderNodeUsagePanel(nodes, pods, nodeAliases, rightWidth, cost)
 	if strings.TrimSpace(nodeSection) == "" {
 		nodeSection = u.renderNodeUsagePlaceholder(rightWidth, u.cluster.NodeDataAvailable())
 	}
@@ -1088,7 +1105,7 @@ func (u *PodsUIModel) nodeFleetLineBudget(left string, right string) int {
 	return available - lipgloss.Height(right)
 }
 
-func (u *PodsUIModel) renderNodeUsagePanel(nodes []*Node, pods []*Pod, nodeAliases map[string]string, width int) string {
+func (u *PodsUIModel) renderNodeUsagePanel(nodes []*Node, pods []*Pod, nodeAliases map[string]string, width int, cost ClusterCost) string {
 	if len(nodes) == 0 {
 		return ""
 	}
@@ -1148,6 +1165,19 @@ func (u *PodsUIModel) renderNodeUsagePanel(nodes []*Node, pods []*Pod, nodeAlias
 
 	barW := u.nodeSlimBarWidth(width)
 	var inner strings.Builder
+	if u.CostEnabled() {
+		rows := cost.breakdownRows()
+		breakdown := strings.Join(rows, "   ")
+		if cost.spotFallback.count > 0 {
+			breakdown = strings.Join(rows[:2], "   ") + "\n" + strings.Join(rows[2:], "   ")
+		}
+		if status := cost.fallbackStatus(); status != "" {
+			breakdown += "\n" + status
+		}
+		fmt.Fprintln(&inner, lipgloss.NewStyle().Foreground(podsSurfaceMuted).
+			Render(ansi.Wordwrap(breakdown, width-4, "")))
+		fmt.Fprintln(&inner, lipgloss.NewStyle().Foreground(podsPanelBorder).Render(strings.Repeat("─", width-4)))
+	}
 	for i, row := range rows {
 		name := lipgloss.NewStyle().Foreground(podsSurfaceText).Bold(true).Render(row.alias)
 		if u.showDetails {
@@ -1159,6 +1189,18 @@ func (u *PodsUIModel) renderNodeUsagePanel(nodes []*Node, pods []*Pod, nodeAlias
 		}
 		if row.cordoned {
 			extras = append(extras, renderBadge("Cordoned", lipgloss.Color(u.style.yellowHex), lipgloss.Color("#332613"), true))
+		}
+		if u.CostEnabled() {
+			rate := "Unpriced"
+			color := podsSurfaceMuted
+			if price, ok := cost.nodePrices[row.name]; ok {
+				rate = formatHourlyUSD(price.hourlyUSD)
+				if price.fallback {
+					rate += " on-demand fallback"
+					color = lipgloss.Color(u.style.yellowHex)
+				}
+			}
+			extras = append(extras, lipgloss.NewStyle().Foreground(color).Render(rate))
 		}
 		fmt.Fprintf(&inner, "%s  %s\n", name, strings.Join(extras, " "))
 		if u.showDetails {
@@ -1686,7 +1728,13 @@ func (u *PodsUIModel) availablePodLines() int {
 	// 2 for pod-panel top/bottom borders; 1 for the group-header inside the panel.
 	const podPanelChrome = 3
 
-	headerLines := renderedLineCount(u.renderHeader(u.cluster.Stats(), u.cluster.VisiblePods(), u.filterPods(u.cluster.VisiblePods())))
+	stats := u.cluster.Stats()
+	visiblePods := u.cluster.VisiblePods()
+	var cost ClusterCost
+	if u.rightPaneWidth() == 0 {
+		cost = u.clusterCost(stats.Nodes)
+	}
+	headerLines := renderedLineCount(u.renderHeader(stats, visiblePods, u.filterPods(visiblePods), cost))
 	lines := height - headerLines - footerLines - podPanelChrome
 	if lines < u.linesPerPod() {
 		return u.linesPerPod()

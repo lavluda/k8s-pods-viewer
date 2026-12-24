@@ -100,12 +100,20 @@ nodes cost to keep running:
   monthly projection (`hourly × 730`) plus how many nodes were priced.
 - On-demand prices come from the AWS Pricing API (`GetProducts`), matched on
   instance type, region, OS, shared tenancy, and used capacity status.
-- Spot nodes are priced from the most recent EC2 spot price for their exact
-  availability zone (`DescribeSpotPriceHistory`). Until that sample arrives, the
-  node is charged at its on-demand rate, which is the ceiling of what it can cost.
+- Spot nodes use the most recent EC2 Spot price for their instance type,
+  availability zone, and operating system (`DescribeSpotPriceHistory`). When
+  a Spot rate is unavailable, the estimate uses the on-demand rate and shows
+  the reason for the fallback.
+  A Spot rate that could not be refreshed for 30 minutes counts as unavailable.
+- The estimate is marked `partial` when it excludes unpriced nodes, and turns
+  yellow when any node is unpriced or uses a fallback rate. Terminals at least 150
+  columns wide show the breakdown and per-node rates in Node Pressure. Narrower
+  ones show the breakdown in the tile when details (`i`) are on and the terminal
+  has at least 40 rows.
 - Prices are fetched in the background with the local AWS credentials (honoring
   `--aws-profile`), cached in memory, and never block the UI. On-demand prices
-  refresh every 12 hours, spot prices every 10 minutes.
+  refresh every 12 hours, spot prices every 10 minutes. Failed lookups are retried
+  after 15 seconds, then less often, up to every 10 minutes.
 - Only AWS-backed nodes are priced. Other platforms show `n/a · no priced platform`
   instead of sending unknown instance types to the AWS API.
 - When credentials or permissions are missing, the tile shows `n/a` with a short
@@ -113,8 +121,8 @@ nodes cost to keep running:
 - The tile covers node compute only. Control-plane fees, EBS volumes, load
   balancers, snapshots, and data transfer are not included.
 - Off by default. Pass `--cost` (or set `cost=true` in the config file) to start
-  with the tile visible, or press `$` in the panel to toggle it at runtime. The
-  provider makes no AWS calls while the tile is hidden.
+  with the tile visible, or press `$` in the panel to toggle it at runtime. AWS
+  calls stop within about 30 seconds of hiding the tile.
 
 ## Health Semantics
 

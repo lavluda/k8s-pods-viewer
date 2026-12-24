@@ -50,6 +50,16 @@ const (
 	fetchInterval = 15 * time.Second
 
 	spotLookback = time.Hour
+
+	// spotMaxAge is how long a spot price is trusted when refreshes keep failing.
+	spotMaxAge = 30 * time.Minute
+
+	// maxRetryWait caps the growing delay between failed lookups of one price.
+	maxRetryWait = 10 * time.Minute
+
+	// activeWindow is how long a node keeps being refreshed after its last
+	// lookup, so AWS calls stop when the tile is hidden or the node is gone.
+	activeWindow = 30 * time.Second
 )
 
 type pricingAPI interface {
@@ -65,20 +75,27 @@ type entry struct {
 	refreshed time.Time
 }
 
+// backoff delays the next attempt for a price AWS could not supply.
+type backoff struct {
+	wait  time.Duration
+	until time.Time
+}
+
 // Provider is an AWS-backed viewerpricing.Provider. Lookups are served from an
-// in-memory cache; unknown nodes are queued and priced by a background loop, so
+// in-memory cache; looked-up nodes are priced by a background loop, so
 // the render path never blocks on AWS.
 type Provider struct {
-	mu       sync.RWMutex
-	onDemand map[string]entry
-	spot     map[string]entry
-	// pending holds specs seen since the last fetch; tracked holds every spec
-	// ever seen so stale prices can be refreshed on their own TTL.
-	pending     map[viewerpricing.NodeSpec]struct{}
-	tracked     map[viewerpricing.NodeSpec]struct{}
+	mu           sync.RWMutex
+	onDemand     map[string]entry
+	spot         map[string]entry
+	spotFailures map[string]string
+	// retry holds the failed lookups, by price key.
+	retry map[string]backoff
+	// tracked holds when each spec was last looked up.
+	tracked     map[viewerpricing.NodeSpec]time.Time
 	unavailable string
 	priced      bool
-	// wake is a buffered signal so enqueueing a new pending spec can interrupt
+	// wake is a buffered signal so the first lookup of a spec can interrupt
 	// the fetch-interval sleep without queuing duplicate refreshes.
 	wake chan struct{}
 
@@ -105,41 +122,41 @@ func New(ctx context.Context, profile string) *Provider {
 
 func newProvider(profile string) *Provider {
 	return &Provider{
-		onDemand:  map[string]entry{},
-		spot:      map[string]entry{},
-		pending:   map[viewerpricing.NodeSpec]struct{}{},
-		tracked:   map[viewerpricing.NodeSpec]struct{}{},
-		wake:      make(chan struct{}, 1),
-		spotByReg: map[string]spotAPI{},
-		profile:   profile,
+		onDemand:     map[string]entry{},
+		spot:         map[string]entry{},
+		spotFailures: map[string]string{},
+		retry:        map[string]backoff{},
+		tracked:      map[viewerpricing.NodeSpec]time.Time{},
+		wake:         make(chan struct{}, 1),
+		spotByReg:    map[string]spotAPI{},
+		profile:      profile,
 	}
 }
 
 // HourlyPrice implements viewerpricing.Provider.
 func (p *Provider) HourlyPrice(spec viewerpricing.NodeSpec) (float64, bool) {
-	if !spec.Priceable() {
-		return 0, false
-	}
+	price, known, _ := p.HourlyPriceWithFallback(spec)
+	return price, known
+}
 
-	p.mu.RLock()
-	price, ok := p.lookupLocked(spec)
-	p.mu.RUnlock()
-	if ok {
-		return price, true
+// HourlyPriceWithFallback implements viewerpricing.FallbackProvider.
+func (p *Provider) HourlyPriceWithFallback(spec viewerpricing.NodeSpec) (float64, bool, bool) {
+	if !spec.Priceable() {
+		return 0, false, false
 	}
 
 	p.mu.Lock()
+	price, ok, fallback := p.lookupLocked(spec)
 	cached := cacheSpec(spec)
-	_, alreadyPending := p.pending[cached]
 	_, alreadyTracked := p.tracked[cached]
-	p.pending[cached] = struct{}{}
+	p.tracked[cached] = time.Now()
 	p.mu.Unlock()
 	// Wake only for first sighting of a shape so cold-start prices arrive
-	// promptly, while retries for tracked/failed specs stay on the ticker.
-	if !alreadyPending && !alreadyTracked {
+	// promptly, while refreshes and retries stay on the ticker.
+	if !alreadyTracked {
 		p.notify()
 	}
-	return 0, false
+	return price, ok, fallback
 }
 
 // notify wakes the background loop if it is sleeping between refreshes.
@@ -160,18 +177,27 @@ func (p *Provider) Unavailable() string {
 	return p.unavailable
 }
 
-func (p *Provider) lookupLocked(spec viewerpricing.NodeSpec) (float64, bool) {
+func (p *Provider) SpotFallbackReason(spec viewerpricing.NodeSpec) string {
+	if spec.Zone == "" {
+		return "missing availability zone"
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.spotFailures[spotKey(spec)]
+}
+
+func (p *Provider) lookupLocked(spec viewerpricing.NodeSpec) (float64, bool, bool) {
 	if spec.Spot() {
-		if e, ok := p.spot[spotKey(spec)]; ok {
-			return e.price, true
+		if e, ok := p.spot[spotKey(spec)]; ok && time.Since(e.refreshed) < spotMaxAge {
+			return e.price, true, false
 		}
 		// Fall through: an on-demand price is a better answer than none, and it
 		// is the ceiling of what the spot node can cost.
 	}
 	if e, ok := p.onDemand[onDemandKey(spec)]; ok {
-		return e.price, true
+		return e.price, true, spec.Spot()
 	}
-	return 0, false
+	return 0, false, false
 }
 
 // run drives the background fetch loop until ctx is done.
@@ -184,36 +210,42 @@ func (p *Provider) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-p.wake:
-			// A newly pending spec arrived; refresh without waiting out the interval.
+			// A new spec was looked up; refresh without waiting out the interval.
 		case <-ticker.C:
 		}
 	}
 }
 
-// refresh prices every queued node plus any cached price that has gone stale.
+// refresh fetches the missing and expired prices of the nodes still being looked up.
 func (p *Provider) refresh(ctx context.Context) {
-	specs := p.dueSpecs()
-	if len(specs) == 0 {
-		return
-	}
-
 	onDemandWanted := map[string]viewerpricing.NodeSpec{}
 	spotWanted := map[string][]viewerpricing.NodeSpec{}
-	for _, spec := range specs {
-		onDemandWanted[onDemandKey(spec)] = spec
-		if spec.Spot() {
+	now := time.Now()
+	p.mu.Lock()
+	for spec, seen := range p.tracked {
+		if now.Sub(seen) > activeWindow {
+			delete(p.tracked, spec)
+			continue
+		}
+		if key := onDemandKey(spec); p.dueLocked(p.onDemand, key, onDemandTTL, now) {
+			onDemandWanted[key] = spec
+		}
+		if spec.Spot() && spec.Zone != "" && p.dueLocked(p.spot, spotKey(spec), spotTTL, now) {
 			region := spec.EffectiveRegion()
 			spotWanted[region] = append(spotWanted[region], spec)
 		}
 	}
+	p.mu.Unlock()
 
 	for key, spec := range onDemandWanted {
 		price, err := p.fetchOnDemand(ctx, spec)
 		if err != nil {
 			p.recordFailure(fmt.Errorf("on-demand price for %s: %w", spec.InstanceType, err))
-			continue
 		}
-		if price <= 0 {
+		if err != nil || price <= 0 {
+			p.mu.Lock()
+			p.delayRetryLocked(key)
+			p.mu.Unlock()
 			continue
 		}
 		p.store(&p.onDemand, key, price)
@@ -221,55 +253,49 @@ func (p *Provider) refresh(ctx context.Context) {
 
 	for region, regionSpecs := range spotWanted {
 		prices, err := p.fetchSpot(ctx, region, regionSpecs)
+		reason := "no Spot rate returned by AWS"
 		if err != nil {
+			reason = shortReason(err)
 			p.recordFailure(fmt.Errorf("spot prices in %s: %w", region, err))
-			continue
 		}
 		for key, price := range prices {
 			p.store(&p.spot, key, price)
 		}
+		failed := map[string]struct{}{}
+		p.mu.Lock()
+		for _, spec := range regionSpecs {
+			key := spotKey(spec)
+			if _, ok := prices[key]; ok {
+				delete(p.spotFailures, key)
+			} else {
+				p.spotFailures[key] = reason
+				failed[key] = struct{}{}
+			}
+		}
+		for key := range failed {
+			p.delayRetryLocked(key)
+		}
+		p.mu.Unlock()
 	}
 }
 
-// dueSpecs returns the queued specs plus the cached ones whose TTL expired, and
-// clears the queue.
-func (p *Provider) dueSpecs() []viewerpricing.NodeSpec {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+// dueLocked reports whether a price has outlived its TTL and may be tried again.
+func (p *Provider) dueLocked(cache map[string]entry, key string, ttl time.Duration, now time.Time) bool {
+	return now.Sub(cache[key].refreshed) >= ttl && !now.Before(p.retry[key].until)
+}
 
-	specs := make([]viewerpricing.NodeSpec, 0, len(p.pending))
-	seen := map[viewerpricing.NodeSpec]struct{}{}
-	for spec := range p.pending {
-		specs = append(specs, spec)
-		seen[spec] = struct{}{}
-		p.tracked[spec] = struct{}{}
-		delete(p.pending, spec)
-	}
-
-	now := time.Now()
-	for spec := range p.tracked {
-		if _, ok := seen[spec]; ok {
-			continue
-		}
-		ttl := onDemandTTL
-		if spec.Spot() {
-			ttl = spotTTL
-		}
-		refreshed := p.onDemand[onDemandKey(spec)].refreshed
-		if spec.Spot() {
-			refreshed = p.spot[spotKey(spec)].refreshed
-		}
-		if now.Sub(refreshed) >= ttl {
-			specs = append(specs, spec)
-		}
-	}
-	return specs
+// delayRetryLocked doubles the wait before the next attempt, so a login right
+// after startup is noticed quickly while lasting failures stay cheap.
+func (p *Provider) delayRetryLocked(key string) {
+	wait := min(max(2*p.retry[key].wait, fetchInterval), maxRetryWait)
+	p.retry[key] = backoff{wait: wait, until: time.Now().Add(wait)}
 }
 
 func (p *Provider) store(cache *map[string]entry, key string, price float64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	(*cache)[key] = entry{price: price, refreshed: time.Now()}
+	delete(p.retry, key)
 	p.priced = true
 	p.unavailable = ""
 }
@@ -353,7 +379,7 @@ func (p *Provider) fetchSpot(ctx context.Context, region string, specs []viewerp
 		if item.Timestamp != nil {
 			when = *item.Timestamp
 		}
-		key := zoneTypeKey(*item.AvailabilityZone, string(item.InstanceType))
+		key := spotRateKey(*item.AvailabilityZone, string(item.InstanceType), string(item.ProductDescription))
 		if existing, ok := latest[key]; ok && !when.After(existing.when) {
 			continue
 		}
@@ -502,11 +528,11 @@ func onDemandKey(spec viewerpricing.NodeSpec) string {
 }
 
 func spotKey(spec viewerpricing.NodeSpec) string {
-	return zoneTypeKey(spec.Zone, spec.InstanceType)
+	return spotRateKey(spec.Zone, spec.InstanceType, spotProductDescription(spec.OS))
 }
 
-func zoneTypeKey(zone, instanceType string) string {
-	return zone + "|" + instanceType
+func spotRateKey(zone, instanceType, product string) string {
+	return zone + "|" + instanceType + "|" + product
 }
 
 // shortReason keeps the tile readable: AWS errors are long, and only the head of
@@ -519,8 +545,10 @@ func shortReason(err error) string {
 	switch {
 	case strings.Contains(message, "no AWS credentials"):
 		return "no AWS credentials"
-	case strings.Contains(message, "AccessDenied") || strings.Contains(message, "not authorized"):
+	case strings.Contains(message, "AccessDenied") || strings.Contains(message, "UnauthorizedOperation") || strings.Contains(message, "not authorized"):
 		return "pricing access denied"
+	case strings.Contains(strings.ToLower(message), "expired"):
+		return "AWS credentials expired"
 	case strings.Contains(message, "no such host") || strings.Contains(message, "dial tcp"):
 		return "pricing API unreachable"
 	}

@@ -16,6 +16,8 @@ package model
 
 import (
 	"fmt"
+	"sort"
+	"strings"
 
 	"github.com/lavluda/k8s-pods-viewer/pkg/pricing"
 )
@@ -27,10 +29,25 @@ type ClusterCost struct {
 	HourlyUSD  float64
 	MonthlyUSD float64
 	// PricedNodes is how many of TotalNodes had a known price.
-	PricedNodes int
-	TotalNodes  int
+	PricedNodes         int
+	TotalNodes          int
+	spot                nodeCosts
+	onDemand            nodeCosts
+	spotFallback        nodeCosts
+	nodePrices          map[string]nodePrice
+	spotFallbackReasons map[string]struct{}
 	// Unavailable is a short reason why pricing is not working, when it is not.
 	Unavailable string
+}
+
+type nodePrice struct {
+	hourlyUSD float64
+	fallback  bool
+}
+
+type nodeCosts struct {
+	count     int
+	hourlyUSD float64
 }
 
 // Known reports whether at least one node could be priced.
@@ -64,6 +81,11 @@ func (u *PodsUIModel) clusterCost(nodes []*Node) ClusterCost {
 		return cost
 	}
 
+	if u.rightPaneWidth() > 0 {
+		cost.nodePrices = make(map[string]nodePrice, len(nodes))
+	}
+	fallbackProvider, reportsFallback := u.pricing.(pricing.FallbackProvider)
+	fallbackReporter, reportsReason := u.pricing.(pricing.SpotFallbackReporter)
 	supported := 0
 	for _, node := range nodes {
 		details := node.Details()
@@ -71,12 +93,41 @@ func (u *PodsUIModel) clusterCost(nodes []*Node) ClusterCost {
 			continue
 		}
 		supported++
-		price, ok := u.pricing.HourlyPrice(nodePriceSpec(details))
-		if !ok {
+		spec := nodePriceSpec(details)
+		var price float64
+		var known, spotFallback bool
+		if reportsFallback {
+			price, known, spotFallback = fallbackProvider.HourlyPriceWithFallback(spec)
+		} else {
+			price, known = u.pricing.HourlyPrice(spec)
+		}
+		if !known {
 			continue
+		}
+		if cost.nodePrices != nil {
+			cost.nodePrices[node.Name()] = nodePrice{hourlyUSD: price, fallback: spotFallback}
 		}
 		cost.HourlyUSD += price
 		cost.PricedNodes++
+		bucket := &cost.onDemand
+		switch {
+		case spotFallback:
+			bucket = &cost.spotFallback
+			if reportsReason {
+				reason := fallbackReporter.SpotFallbackReason(spec)
+				if reason == "" {
+					reason = "waiting for a Spot rate"
+				}
+				if cost.spotFallbackReasons == nil {
+					cost.spotFallbackReasons = make(map[string]struct{})
+				}
+				cost.spotFallbackReasons[reason] = struct{}{}
+			}
+		case spec.Spot():
+			bucket = &cost.spot
+		}
+		bucket.count++
+		bucket.hourlyUSD += price
 	}
 	cost.MonthlyUSD = cost.HourlyUSD * pricing.HoursPerMonth
 	switch {
@@ -123,6 +174,8 @@ func formatHourlyUSD(usd float64) string {
 		return fmt.Sprintf("$%.0f/hr", usd)
 	case usd >= 10:
 		return fmt.Sprintf("$%.1f/hr", usd)
+	case usd > 0 && usd < 0.01:
+		return fmt.Sprintf("$%.4f/hr", usd)
 	default:
 		return fmt.Sprintf("$%.2f/hr", usd)
 	}
@@ -148,4 +201,41 @@ func (c ClusterCost) costSubLine() string {
 		return "waiting for nodes"
 	}
 	return "waiting for prices…"
+}
+
+func (c ClusterCost) costBreakdown() string {
+	rows := append([]string{c.costSubLine()}, c.breakdownRows()...)
+	if status := c.fallbackStatus(); status != "" {
+		rows = append(rows, status)
+	}
+	return strings.Join(rows, "\n")
+}
+
+func (c ClusterCost) breakdownRows() []string {
+	var rows []string
+	if c.Known() {
+		rows = append(rows,
+			fmt.Sprintf("Spot %d · %s", c.spot.count, formatHourlyUSD(c.spot.hourlyUSD)),
+			fmt.Sprintf("On-demand %d · %s", c.onDemand.count, formatHourlyUSD(c.onDemand.hourlyUSD)))
+	}
+	if c.spotFallback.count > 0 {
+		rows = append(rows, fmt.Sprintf("Spot at on-demand %d · %s",
+			c.spotFallback.count, formatHourlyUSD(c.spotFallback.hourlyUSD)))
+	}
+	if c.TotalNodes > 0 {
+		rows = append(rows, fmt.Sprintf("Unpriced %d", c.TotalNodes-c.PricedNodes))
+	}
+	return rows
+}
+
+func (c ClusterCost) fallbackStatus() string {
+	if len(c.spotFallbackReasons) == 0 {
+		return ""
+	}
+	reasons := make([]string, 0, len(c.spotFallbackReasons))
+	for reason := range c.spotFallbackReasons {
+		reasons = append(reasons, reason)
+	}
+	sort.Strings(reasons)
+	return "Spot fallback · " + strings.Join(reasons, " · ")
 }
