@@ -1,24 +1,28 @@
 # k8s-pods-viewer
 
-`k8s-pods-viewer` is a keyboard-first terminal UI for watching live pod CPU and memory usage in Kubernetes.
+**See which pods are using your cluster's CPU and memory, and what your AWS nodes cost, in one terminal screen.**
 
-It is designed for the common questions behind noisy clusters: which pods are using CPU and memory right now, how does that compare to requests and limits, which nodes are carrying the pressure, and what can I do about a selected pod without leaving the viewer.
+![k8s-pods-viewer showing live pod usage, node pressure, pod actions, logs and filtering](docs/assets/demo.gif)
 
-> Inspired by [awslabs/eks-node-viewer](https://github.com/awslabs/eks-node-viewer).
+- **Spot hot pods:** live CPU and memory bars measured against each pod's limits or requests.
+- **See node pressure:** usage and scheduled requests for every node, beside the pod list.
+- **Act without leaving:** exec, logs, describe, delete, or scale the selected pod.
+- **Check the bill:** optional hourly and monthly node cost on AWS, including spot prices (`--cost`).
+
+Works with any Kubernetes cluster. Live usage needs [Metrics Server](https://github.com/kubernetes-sigs/metrics-server) or another `metrics.k8s.io` provider. Cluster-admin access is not required.
 
 ## Quick Install
 
-> Recommended install:
-
 ```bash
 brew install lavluda/tap/k8s-pods-viewer
+k8s-pods-viewer
 ```
 
-Latest release notes: [v1.6.1](docs/releases/v1.6.1.md).
+No Homebrew? See [Install](#install). For recent changes, see the [latest release](https://github.com/lavluda/k8s-pods-viewer/releases/latest).
 
-## Preview
+## Why Not k9s?
 
-![k8s-pods-viewer dashboard](docs/assets/k8s-pods-viewer-v1.4.0.png)
+Use [k9s](https://k9scli.io) to browse and manage every kind of Kubernetes resource. Use `k8s-pods-viewer` when the question is about usage: it puts pod usage, node pressure, and AWS node cost on one dashboard. They work well side by side.
 
 ## What It Shows
 
