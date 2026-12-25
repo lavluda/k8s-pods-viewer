@@ -1,8 +1,21 @@
+<div align="center">
+
 # k8s-pods-viewer
 
 **See which pods are using your cluster's CPU and memory, and what your AWS nodes cost, in one terminal screen.**
 
+[![CI](https://github.com/lavluda/k8s-pods-viewer/actions/workflows/test.yaml/badge.svg?branch=main)](https://github.com/lavluda/k8s-pods-viewer/actions/workflows/test.yaml)
+[![Release](https://img.shields.io/github/v/release/lavluda/k8s-pods-viewer?sort=semver)](https://github.com/lavluda/k8s-pods-viewer/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/lavluda/k8s-pods-viewer/total)](https://github.com/lavluda/k8s-pods-viewer/releases)
+[![Go version](https://img.shields.io/github/go-mod/go-version/lavluda/k8s-pods-viewer)](https://github.com/lavluda/k8s-pods-viewer/blob/main/go.mod)
+[![License](https://img.shields.io/github/license/lavluda/k8s-pods-viewer)](https://github.com/lavluda/k8s-pods-viewer/blob/main/LICENSE)
+[![Open issues](https://img.shields.io/github/issues/lavluda/k8s-pods-viewer)](https://github.com/lavluda/k8s-pods-viewer/issues)
+
+[Quick Install](#quick-install) · [What It Shows](#what-it-shows) · [Cluster Cost](#cluster-cost) · [Install](#install) · [Examples](#examples) · [Configuration File](#configuration-file) · [Controls](#controls) · [Contributing](#contributing)
+
 ![k8s-pods-viewer showing live pod usage, node pressure, pod actions, logs and filtering](docs/assets/demo.gif)
+
+</div>
 
 - **Spot hot pods:** live CPU and memory bars measured against each pod's limits or requests.
 - **See node pressure:** usage and scheduled requests for every node, beside the pod list.
@@ -375,6 +388,11 @@ Run the release flag matrix:
 ```bash
 make test-release
 ```
+
+## Contributing
+
+Bug reports and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) to get started,
+and [SECURITY.md](SECURITY.md) to report a security problem.
 
 ## Acknowledgments
 
