@@ -26,6 +26,7 @@ import (
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 func TestFormatResourceQuantity(t *testing.T) {
@@ -474,7 +475,9 @@ func TestPodsUIModelActionMenuShowsScalingForDeployments(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: "default",
 			Name:      "api-0",
+			Labels:    map[string]string{"pod-template-hash": "7d9d6f7f4b"},
 			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1",
 				Kind:       "ReplicaSet",
 				Name:       "api-7d9d6f7f4b",
 				Controller: boolPtr(true),
@@ -505,7 +508,9 @@ func TestDisplayedPodActionOptionsFollowRenderedOrder(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: "default",
 			Name:      "api-0",
+			Labels:    map[string]string{"pod-template-hash": "7d9d6f7f4b"},
 			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1",
 				Kind:       "ReplicaSet",
 				Name:       "api-7d9d6f7f4b",
 				Controller: boolPtr(true),
@@ -924,5 +929,264 @@ func TestFooterPagingChipIsNotDuplicated(t *testing.T) {
 		if !strings.Contains(got, key) {
 			t.Fatalf("footer is missing paging key %q: %q", key, got)
 		}
+	}
+}
+
+func newSelectionTestModel(t *testing.T) *PodsUIModel {
+	t.Helper()
+	style, err := ParseStyle("#04B575,#FFFF00,#FF0000")
+	if err != nil {
+		t.Fatalf("ParseStyle() error = %v", err)
+	}
+	uiModel := NewPodsUIModel("name=asc", style)
+	addSelectionTestNode(uiModel)
+	addTestSelectionPod(uiModel, "default", "api-0")
+	addTestSelectionPod(uiModel, "default", "db-0")
+	return uiModel
+}
+
+func TestPodsUIModelMenusCloseWhenTheirPodIsGone(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		open func(*PodsUIModel)
+	}{
+		{"action menu", func(*PodsUIModel) {}},
+		{"confirmation", func(u *PodsUIModel) { u.resolvePodAction(podActionKill) }},
+		{"container picker", func(u *PodsUIModel) {
+			u.actionMenuOpen, u.containerMenuOpen, u.pendingAction = false, true, podActionExec
+		}},
+	} {
+		for _, redraw := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/redraw=%t", tc.name, redraw), func(t *testing.T) {
+				uiModel := newSelectionTestModel(t)
+				uiModel.Update(tea.KeyMsg{Type: tea.KeyDown})
+				uiModel.Update(tea.KeyMsg{Type: tea.KeyEnter})
+				tc.open(uiModel)
+
+				uiModel.Cluster().DeletePod("default", "db-0")
+				if redraw {
+					uiModel.View()
+				}
+				// A redraw shows the menu closed, so enter then opens a new one.
+				_, cmd := uiModel.Update(tea.KeyMsg{Type: tea.KeyEnter})
+				if cmd != nil || uiModel.viewerOpen {
+					t.Fatal("enter ran the action on a pod the user did not choose")
+				}
+				if uiModel.confirmActionOpen || uiModel.containerMenuOpen {
+					t.Fatal("menu of the deleted pod is still open")
+				}
+			})
+		}
+	}
+}
+
+func TestPodsUIModelResizeDoesNotAddTickLoops(t *testing.T) {
+	uiModel := newSelectionTestModel(t)
+	if _, cmd := uiModel.Update(tea.WindowSizeMsg{Width: 100, Height: 30}); cmd != nil {
+		t.Fatal("resize started another tick loop")
+	}
+}
+
+func TestPodsUIModelIgnoresOutputOfAnotherViewer(t *testing.T) {
+	uiModel := newSelectionTestModel(t)
+	uiModel.openViewer("Describe: default/db-0")
+	uiModel.Update(podActionOutputMsg{title: "Logs: default/api-0", body: "stale"})
+	if !uiModel.viewerLoading || uiModel.viewerTitle != "Describe: default/db-0" {
+		t.Fatalf("late output replaced the open viewer: title %q", uiModel.viewerTitle)
+	}
+}
+
+func TestPodsUIModelViewDropsTerminalControls(t *testing.T) {
+	const hostile = "\x1b]52;c;cHduZWQ=\x07\x1b[2J\x1b[>4;1m\u009b2J\x1bcok\x1b[31mred"
+	assertSafe := func(t *testing.T, got, text string) {
+		t.Helper()
+		if !strings.Contains(got, text) {
+			t.Fatalf("View() does not contain %q: %q", text, got)
+		}
+		for _, bad := range []string{"\x1b]", "\x1b[2J", "\x1b[>", "\x1bc", "\u009b", "\x07"} {
+			if strings.Contains(got, bad) {
+				t.Fatalf("View() contains %q: %q", bad, got)
+			}
+		}
+	}
+
+	t.Run("logs", func(t *testing.T) {
+		uiModel := newSelectionTestModel(t)
+		uiModel.openViewer("Logs: default/api-0")
+		uiModel.Update(podActionOutputMsg{title: "Logs: default/api-0", body: hostile + "\tend"})
+		got := uiModel.View()
+		assertSafe(t, got, "ok\x1b[31mred")
+		if !strings.Contains(got, "red    end"+ansi.ResetStyle) {
+			t.Fatalf("View() must expand tabs and reset colors: %q", got)
+		}
+	})
+	t.Run("owner reference", func(t *testing.T) {
+		uiModel := newSelectionTestModel(t)
+		uiModel.groupMode = groupModeWorkload
+		uiModel.Cluster().AddPod(NewPod(&v1.Pod{ObjectMeta: metav1.ObjectMeta{
+			Namespace: "default", Name: "api-1",
+			OwnerReferences: []metav1.OwnerReference{{Kind: "Job", Name: hostile}},
+		}}))
+		assertSafe(t, uiModel.View(), "okred")
+	})
+}
+
+func TestPodsUIModelViewSurvivesAnyTerminalSize(t *testing.T) {
+	uiModel := newSelectionTestModel(t)
+	uiModel.SetResources([]string{"cpu", "memory"})
+	uiModel.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	for _, menu := range []bool{false, true} {
+		uiModel.actionMenuOpen = menu
+		for width := 0; width <= 200; width += 25 {
+			for height := 0; height <= 50; height += 10 {
+				uiModel.Update(tea.WindowSizeMsg{Width: width, Height: height})
+				uiModel.View()
+			}
+		}
+	}
+}
+
+func TestFormatResourceQuantityKeepsCountsUnscaled(t *testing.T) {
+	if got := formatResourceQuantity("nvidia.com/gpu", resource.MustParse("2")); got != "2" {
+		t.Fatalf("formatResourceQuantity(gpu) = %q, want 2", got)
+	}
+	if got := formatResourceQuantity(v1.ResourceEphemeralStorage, resource.MustParse("2Gi")); got != "2048Mi" {
+		t.Fatalf("formatResourceQuantity(ephemeral-storage) = %q, want 2048Mi", got)
+	}
+}
+
+func TestZeroLimitMeansNoLimit(t *testing.T) {
+	summary := summarizePodUsage(v1.ResourceCPU, resource.MustParse("50m"), resource.MustParse("100m"),
+		v1.ResourceList{v1.ResourceCPU: resource.MustParse("0")})
+	if summary.pct != 0.5 {
+		t.Fatalf("pct = %v, want 0.5 of the request", summary.pct)
+	}
+}
+
+func TestPodsUIModelMenusCloseWhenTheirPodIsReplaced(t *testing.T) {
+	replace := func(u *PodsUIModel, uid types.UID) {
+		u.Cluster().AddPod(NewPod(&v1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "db-0", UID: uid},
+			Spec:       v1.PodSpec{NodeName: "node-a", Containers: []v1.Container{{Name: "app"}, {Name: "proxy"}}},
+			Status:     v1.PodStatus{Phase: v1.PodRunning},
+		}))
+	}
+	for _, action := range []podActionKind{podActionDescribe, podActionLogs, podActionExec, podActionKill} {
+		t.Run(string(action), func(t *testing.T) {
+			uiModel := newSelectionTestModel(t)
+			replace(uiModel, "1")
+			uiModel.Update(tea.KeyMsg{Type: tea.KeyDown})
+			uiModel.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			if action != podActionDescribe {
+				uiModel.resolvePodAction(action)
+			}
+
+			replace(uiModel, "2")
+			_, cmd := uiModel.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			if cmd != nil || uiModel.actionMenuOpen || uiModel.confirmActionOpen || uiModel.containerMenuOpen {
+				t.Fatal("the menu of db-0 carried over to its replacement")
+			}
+			if got := uiModel.currentStatus(); !strings.Contains(got, "replaced") {
+				t.Fatalf("status = %q, want it to say the pod was replaced", got)
+			}
+		})
+	}
+}
+
+func TestPodsUIModelMenusCloseWhenTheWorkloadChanges(t *testing.T) {
+	uiModel := newSelectionTestModel(t)
+	own := func(owner string) {
+		uiModel.Cluster().AddPod(NewPod(&v1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "db-0", UID: "1", OwnerReferences: []metav1.OwnerReference{
+				{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: owner, Controller: boolPtr(true)},
+			}},
+			Spec:   v1.PodSpec{NodeName: "node-a", Containers: []v1.Container{{Name: "app"}}},
+			Status: v1.PodStatus{Phase: v1.PodRunning},
+		}))
+	}
+	own("old")
+	uiModel.Update(tea.KeyMsg{Type: tea.KeyDown})
+	uiModel.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	uiModel.resolvePodAction(podActionScaleDown)
+	own("old")
+	if uiModel.View(); !uiModel.confirmActionOpen {
+		t.Fatal("an update of the same pod closed the confirmation")
+	}
+
+	own("new")
+	if _, cmd := uiModel.Update(tea.KeyMsg{Type: tea.KeyEnter}); cmd != nil || uiModel.confirmActionOpen {
+		t.Fatal("the confirmation for old carried over to new")
+	}
+}
+
+func TestResolvePodActionNeedsTheMenuOfTheSamePod(t *testing.T) {
+	uiModel := newSelectionTestModel(t)
+	uiModel.Update(tea.KeyMsg{Type: tea.KeyDown})
+	uiModel.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	// The pod goes away after the key handler looked it up.
+	uiModel.Cluster().DeletePod("default", "db-0")
+	if cmd := uiModel.resolvePodAction(podActionKill); cmd != nil || uiModel.confirmActionOpen {
+		t.Fatal("the action moved on to the next pod")
+	}
+}
+
+func TestPodsUIModelTellsFilteredPodsFromGoneOnes(t *testing.T) {
+	uiModel := newSelectionTestModel(t)
+	uiModel.Update(tea.KeyMsg{Type: tea.KeyDown})
+	uiModel.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	uiModel.filterQuery = "api"
+	uiModel.View()
+	if got := uiModel.currentStatus(); uiModel.actionMenuOpen || strings.Contains(got, "gone") || !strings.Contains(got, "filter") {
+		t.Fatalf("status = %q, want it to blame the filter", got)
+	}
+}
+
+func TestPodsUIModelStripsControlsBeforeFittingWidth(t *testing.T) {
+	const width = 100
+	hostile := "\x1b]52;c;" + strings.Repeat("A", 300) + "\x07\u202eevil\u2066"
+	check := func(t *testing.T, uiModel *PodsUIModel) {
+		t.Helper()
+		uiModel.width = width
+		got := uiModel.View()
+		if strings.ContainsAny(got, "\u202e\u2066") {
+			t.Error("View() contains bidi controls")
+		}
+		for _, line := range strings.Split(got, "\n") {
+			if w := ansi.StringWidth(line); w > width {
+				t.Errorf("line is %d cells wide, want at most %d", w, width)
+			}
+		}
+	}
+	t.Run("logs", func(t *testing.T) {
+		uiModel := newSelectionTestModel(t)
+		uiModel.openViewer("Logs: default/api-0")
+		uiModel.Update(podActionOutputMsg{title: "Logs: default/api-0", body: hostile})
+		check(t, uiModel)
+	})
+	t.Run("owner and status reason", func(t *testing.T) {
+		uiModel := newSelectionTestModel(t)
+		uiModel.groupMode = groupModeWorkload
+		uiModel.Cluster().AddPod(NewPod(&v1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "api-1", OwnerReferences: []metav1.OwnerReference{{Kind: "Job", Name: hostile}}},
+			Status: v1.PodStatus{ContainerStatuses: []v1.ContainerStatus{{
+				State: v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "\x1b]0;title\x07Wait"}},
+			}}},
+		}))
+		check(t, uiModel)
+	})
+}
+
+func TestNodePanelMarksScheduledRequests(t *testing.T) {
+	uiModel := newSelectionTestModel(t)
+	uiModel.Cluster().AddPod(NewPod(&v1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "init"},
+		Spec: v1.PodSpec{NodeName: "node-a", InitContainers: []v1.Container{{
+			Resources: v1.ResourceRequirements{Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse("2")}},
+		}}},
+	}))
+	panel := ansi.Strip(uiModel.renderNodeUsagePanel(uiModel.Cluster().Stats().Nodes, uiModel.Cluster().VisiblePods(), nil, 60, ClusterCost{}))
+	// The init container alone fills the 2 CPU node, so the marker is in the last cell.
+	if !strings.Contains(panel, "-|  ") {
+		t.Fatalf("request marker is not at 100%%:\n%s", panel)
 	}
 }

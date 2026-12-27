@@ -118,6 +118,7 @@ func TestPodUpdate(t *testing.T) {
 func TestPodWorkloadUsesDeploymentForReplicaSetOwner(t *testing.T) {
 	pod := testPod("default", "mypod")
 	controller := true
+	pod.Labels = map[string]string{"pod-template-hash": "7f9c4d7bb8"}
 	pod.OwnerReferences = []metav1.OwnerReference{{
 		APIVersion: "apps/v1",
 		Kind:       "ReplicaSet",
@@ -242,5 +243,109 @@ func TestPodHealthIgnoresCompletedInitContainer(t *testing.T) {
 	pod.Status.InitContainerStatuses[0].State.Terminated.Reason = "Error"
 	if got := model.NewPod(pod).Health().Severity; got != model.PodHealthCritical {
 		t.Fatalf("failed init container severity = %v, want critical", got)
+	}
+}
+
+func TestPodWorkloadKeepsStandaloneReplicaSet(t *testing.T) {
+	pod := testPod("default", "mypod")
+	pod.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "api-backend"}}
+
+	if kind, name := model.NewPod(pod).Workload(); kind != "ReplicaSet" || name != "api-backend" {
+		t.Fatalf("Workload() = %s %s, want ReplicaSet api-backend", kind, name)
+	}
+}
+
+func TestNodeUsedCountsWhatTheSchedulerReserves(t *testing.T) {
+	pod := testPod("default", "mypod")
+	pod.Spec.NodeName = "mynode"
+	pod.Spec.InitContainers[0].Resources.Requests[v1.ResourceCPU] = resource.MustParse("5")
+	pod.Spec.Overhead = v1.ResourceList{v1.ResourceCPU: resource.MustParse("250m")}
+
+	node := model.NewNode(testNode("mynode"))
+	node.BindPod(model.NewPod(pod))
+	if got := node.Used()[v1.ResourceCPU]; got.Cmp(resource.MustParse("5250m")) != 0 {
+		t.Fatalf("Used() = %s, want 5250m", got.String())
+	}
+	if got := model.NewPod(pod).Requested()[v1.ResourceCPU]; got.Cmp(resource.MustParse("2")) != 0 {
+		t.Fatalf("Requested() = %s, want 2 for the running containers", got.String())
+	}
+}
+
+func TestPodLevelResourcesReplaceContainerSums(t *testing.T) {
+	pod := testPod("default", "mypod")
+	pod.Spec.Resources = &v1.ResourceRequirements{
+		Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse("3")},
+		Limits:   v1.ResourceList{v1.ResourceCPU: resource.MustParse("4")},
+	}
+	p := model.NewPod(pod)
+	if got := p.Requested()[v1.ResourceCPU]; got.Cmp(resource.MustParse("3")) != 0 {
+		t.Fatalf("Requested() = %s, want 3", got.String())
+	}
+	if got := p.Limits()[v1.ResourceCPU]; got.Cmp(resource.MustParse("4")) != 0 {
+		t.Fatalf("Limits() = %s, want 4", got.String())
+	}
+}
+
+func TestPodLimitsNeedEveryContainerLimited(t *testing.T) {
+	pod := testPod("default", "mypod")
+	pod.Spec.InitContainers[1].Resources.Limits = v1.ResourceList{v1.ResourceCPU: resource.MustParse("100m")}
+	if got, ok := model.NewPod(pod).Limits()[v1.ResourceCPU]; ok {
+		t.Fatalf("Limits() = %s, want none while a container is unlimited", got.String())
+	}
+
+	pod.Spec.Containers[0].Resources.Limits = v1.ResourceList{v1.ResourceCPU: resource.MustParse("2")}
+	if got := model.NewPod(pod).Limits()[v1.ResourceCPU]; got.Cmp(resource.MustParse("2100m")) != 0 {
+		t.Fatalf("Limits() = %s, want 2100m", got.String())
+	}
+}
+
+func TestNodeUsedAddsEarlierSidecarsToAnInitStep(t *testing.T) {
+	pod := testPod("default", "mypod")
+	init := &pod.Spec.InitContainers
+	*init = []v1.Container{(*init)[1], (*init)[0]} // the sidecar (1 CPU) starts first
+	(*init)[1].Resources.Requests[v1.ResourceCPU] = resource.MustParse("5")
+
+	node := model.NewNode(testNode("mynode"))
+	node.BindPod(model.NewPod(pod))
+	if got := node.Used()[v1.ResourceCPU]; got.Cmp(resource.MustParse("6")) != 0 {
+		t.Fatalf("Used() = %s, want 6", got.String())
+	}
+}
+
+func TestNodeUsedDuringInPlaceResize(t *testing.T) {
+	cpu := func(value string) v1.ResourceList {
+		return v1.ResourceList{v1.ResourceCPU: resource.MustParse(value)}
+	}
+	for _, tc := range []struct {
+		name, spec, allocated, actuated, reason, want string
+		podLevel                                      bool
+	}{
+		{name: "shrinking, not actuated yet", spec: "1", allocated: "1", actuated: "3", want: "3"},
+		{name: "shrinking, not allocated yet", spec: "1", allocated: "3", actuated: "3", want: "3"},
+		{name: "growing, deferred", spec: "4", allocated: "2", actuated: "2", reason: v1.PodReasonDeferred, want: "4"},
+		{name: "growing, infeasible", spec: "9", allocated: "2", actuated: "2", reason: v1.PodReasonInfeasible, want: "2"},
+		{name: "pod level shrinking", spec: "1", allocated: "1", actuated: "3", podLevel: true, want: "3"},
+		{name: "pod level infeasible", spec: "9", allocated: "2", actuated: "2", reason: v1.PodReasonInfeasible, podLevel: true, want: "2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := testPod("default", "mypod")
+			pod.Spec.InitContainers = nil
+			actuated := &v1.ResourceRequirements{Requests: cpu(tc.actuated)}
+			if tc.podLevel {
+				pod.Spec.Resources = &v1.ResourceRequirements{Requests: cpu(tc.spec)}
+				pod.Status.AllocatedResources, pod.Status.Resources = cpu(tc.allocated), actuated
+			} else {
+				pod.Spec.Containers[0].Resources.Requests = cpu(tc.spec)
+				pod.Status.ContainerStatuses = []v1.ContainerStatus{{Name: "container", AllocatedResources: cpu(tc.allocated), Resources: actuated}}
+			}
+			if tc.reason != "" {
+				pod.Status.Conditions = []v1.PodCondition{{Type: v1.PodResizePending, Reason: tc.reason}}
+			}
+			node := model.NewNode(testNode("mynode"))
+			node.BindPod(model.NewPod(pod))
+			if got := node.Used()[v1.ResourceCPU]; got.Cmp(resource.MustParse(tc.want)) != 0 {
+				t.Fatalf("Used() = %s, want %s", got.String(), tc.want)
+			}
+		})
 	}
 }

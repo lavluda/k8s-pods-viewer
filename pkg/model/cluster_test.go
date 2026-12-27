@@ -234,3 +234,53 @@ func TestClusterShowsScheduledPodsWhenNodeDataUnavailable(t *testing.T) {
 		t.Fatalf("Stats().TotalPods = %d, want 1 in pod-only mode", got)
 	}
 }
+
+func TestClusterBindsPodsSeenBeforeTheirNode(t *testing.T) {
+	cluster := model.NewCluster()
+	pod := testPod("default", "mypod")
+	pod.Spec.NodeName = "mynode"
+	cluster.AddPod(model.NewPod(pod))
+
+	node := cluster.AddNode(model.NewNode(testNode("mynode")))
+	if got := node.NumPods(); got != 1 {
+		t.Fatalf("NumPods() = %d, want 1", got)
+	}
+}
+
+func TestClusterAddPodReplacesKnownPod(t *testing.T) {
+	cluster := model.NewCluster()
+	oldNode := cluster.AddNode(model.NewNode(testNode("old")))
+	newNode := cluster.AddNode(model.NewNode(testNode("new")))
+
+	pod := testPod("default", "web-0")
+	pod.UID = "1"
+	pod.Spec.NodeName = "old"
+	seeded := model.NewPod(pod)
+	cluster.AddPod(seeded)
+	seeded.SetUsage(v1.ResourceList{v1.ResourceCPU: resource.MustParse("300m")})
+
+	// An in-place resize changes the requests of a bound pod.
+	resized := pod.DeepCopy()
+	resized.Spec.Containers[0].Resources.Requests[v1.ResourceCPU] = resource.MustParse("3")
+	cluster.AddPod(model.NewPod(resized))
+	if got := oldNode.Used()[v1.ResourceCPU]; got.Cmp(resource.MustParse("4")) != 0 {
+		t.Fatalf("Used() after resize = %s, want 4", got.String())
+	}
+	current, _ := cluster.GetPod("default", "web-0")
+	if got := current.Usage()[v1.ResourceCPU]; got.Cmp(resource.MustParse("300m")) != 0 {
+		t.Fatalf("Usage() after update = %s, want 300m", got.String())
+	}
+
+	// A relist can replace a pod with a new one of the same name elsewhere.
+	recreated := resized.DeepCopy()
+	recreated.UID = "2"
+	recreated.Spec.NodeName = "new"
+	cluster.AddPod(model.NewPod(recreated))
+	if oldNode.NumPods() != 0 || newNode.NumPods() != 1 {
+		t.Fatalf("pods on old/new node = %d/%d, want 0/1", oldNode.NumPods(), newNode.NumPods())
+	}
+	current, _ = cluster.GetPod("default", "web-0")
+	if got := current.Usage(); len(got) != 0 {
+		t.Fatalf("new pod inherited usage %v", got)
+	}
+}

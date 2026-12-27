@@ -21,6 +21,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/labels"
 
+	"github.com/lavluda/k8s-pods-viewer/pkg/client"
 	"github.com/lavluda/k8s-pods-viewer/pkg/model"
 )
 
@@ -66,6 +67,27 @@ func prepareRuntimeConfig(flags Flags) (*runtimeConfig, error) {
 		}),
 		namespace: normalizeNamespace(flags.Namespace),
 	}, nil
+}
+
+// newModel creates the UI model and pins the context in flags for the API clients.
+func newModel(flags *Flags, runtime *runtimeConfig) *model.PodsUIModel {
+	contextName := pinContext(flags)
+	m := model.NewPodsUIModel(flags.PodSort, runtime.style)
+	m.SetResources(runtime.resources)
+	m.SetContextName(contextName)
+	m.SetNamespace(runtime.namespace)
+	m.SetKubectlConfig(flags.Kubeconfig, flags.Context)
+	return m
+}
+
+// pinContext fixes the context for the whole session and returns the name to show.
+// Pod actions run kubectl, which would otherwise follow a later `kubectl config
+// use-context` to another cluster than the one on screen.
+func pinContext(flags *Flags) string {
+	if name, ok := client.ResolveContext(flags.Kubeconfig, flags.Context); ok {
+		flags.Context = name
+	}
+	return client.ResolveContextName(flags.Kubeconfig, flags.Context)
 }
 
 func normalizeNamespace(namespace string) string {

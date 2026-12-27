@@ -60,6 +60,12 @@ func (c *Cluster) AddNode(node *Node) *Node {
 	}
 
 	c.nodes[node.Name()] = node
+	// Pods and nodes are watched separately, so pods can arrive first.
+	for _, p := range c.pods {
+		if p.NodeName() == node.Name() {
+			node.BindPod(p)
+		}
+	}
 	return node
 }
 
@@ -105,36 +111,38 @@ func (c *Cluster) GetNodeByName(name string) (*Node, bool) {
 	return n, ok
 }
 
+// AddPod adds the pod, or replaces the known pod of the same name. Live usage is
+// kept when it is still the same pod.
 func (c *Cluster) AddPod(pod *Pod) (totalPods int) {
 	c.mu.Lock()
-	c.pods[objectKey{namespace: pod.Namespace(), name: pod.Name()}] = pod
-	totalPods = len(c.pods)
-	c.mu.Unlock()
-
-	if !pod.IsScheduled() {
-		return
+	defer c.mu.Unlock()
+	key := objectKey{namespace: pod.Namespace(), name: pod.Name()}
+	if old, ok := c.pods[key]; ok && old != pod {
+		if old.uid() == pod.uid() && len(pod.Usage()) == 0 {
+			pod.SetUsage(old.Usage())
+		}
+		if n, ok := c.nodes[old.NodeName()]; ok && old.NodeName() != pod.NodeName() {
+			n.DeletePod(key.namespace, key.name)
+		}
 	}
-	n, ok := c.GetNodeByName(pod.NodeName())
-	if !ok {
-		return
+	c.pods[key] = pod
+	if n, ok := c.nodes[pod.NodeName()]; ok {
+		n.BindPod(pod)
 	}
-	n.BindPod(pod)
-	return
+	return len(c.pods)
 }
 
 func (c *Cluster) DeletePod(namespace, name string) (totalPods int) {
-	p, ok := c.GetPod(namespace, name)
-	if ok && p.IsScheduled() {
-		n, ok := c.GetNodeByName(p.NodeName())
-		if ok {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	key := objectKey{namespace: namespace, name: name}
+	if p, ok := c.pods[key]; ok {
+		if n, ok := c.nodes[p.NodeName()]; ok {
 			n.DeletePod(namespace, name)
 		}
 	}
-	c.mu.Lock()
-	delete(c.pods, objectKey{namespace: namespace, name: name})
-	totalPods = len(c.pods)
-	c.mu.Unlock()
-	return
+	delete(c.pods, key)
+	return len(c.pods)
 }
 
 func (c *Cluster) GetPod(namespace string, name string) (*Pod, bool) {

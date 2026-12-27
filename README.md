@@ -77,12 +77,12 @@ The viewer runs in the normal terminal screen by default for better compatibilit
 
 The UI intentionally shows two different kinds of numbers:
 
-- Pod bars: `% of live usage / pod baseline` with the percentage shown inside the bar
+- Pod bars: `% of live usage / pod baseline` with the percentage shown beside the bar
 - Pod value text: `live usage / baseline`
 - Node panel percentage: `live node usage / node allocatable`
-- Node panel `asg/lim`: `sum of pod requests on the node / node allocatable`
+- Node panel `|` marker: `sum of pod requests on the node / node allocatable`
 
-For pods, the baseline is usually the limit when present, and falls back to the request when there is no limit. That means a pod line can show `500m/1200m` while the bar itself is still based on actual live usage from the metrics API.
+For pods, the baseline is usually the limit when present, and falls back to the request when there is no limit. A pod counts as unlimited when any of its containers has no limit. That means a pod line can show `500m/1200m` while the bar itself is still based on actual live usage from the metrics API.
 
 ## Platform Node Metadata
 
@@ -155,6 +155,7 @@ nodes cost to keep running:
 - Optional AWS credentials with `pricing:GetProducts` and
   `ec2:DescribeSpotPriceHistory` for the cluster cost tile (read-only; only used
   when cost is enabled with `--cost` / `cost=true`)
+- `kubectl` on the `PATH` for pod actions (exec, logs, describe, kill, scale)
 
 Cluster-admin access is not required. If node access is forbidden, the viewer continues
 in pod-only mode. If pod metrics are unavailable, the viewer continues without live
@@ -305,6 +306,12 @@ CLI flags override config file values.
     List of comma separated resources to monitor (default: cpu,memory)
 -style string
     Three colors for styling 'good', 'ok' and 'bad' values
+-accent string
+    Accent color (#RRGGBB) used for panels, selection, and the active key marker (default "#39D353")
+-density string
+    Row density: comfortable or compact (default "comfortable")
+-bar-style string
+    Bar style: segmented, solid, or gradient (default "segmented")
 -alt-screen
     Run in the terminal alternate screen buffer
 -cost

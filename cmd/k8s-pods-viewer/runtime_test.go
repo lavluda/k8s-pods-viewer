@@ -16,8 +16,71 @@ package main
 
 import (
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+	v1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/lavluda/k8s-pods-viewer/pkg/model"
 )
+
+func TestPinContextKeepsTheClusterOnScreen(t *testing.T) {
+	write := func(current string) string {
+		path := filepath.Join(t.TempDir(), "config")
+		if err := os.WriteFile(path, []byte("apiVersion: v1\nkind: Config\ncurrent-context: "+current+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	for _, tc := range []struct{ name, kubeconfig, flag, want, shown string }{
+		{"current context", write("staging"), "", "staging", "staging"},
+		{"flag", write("staging"), "prod", "prod", "prod"},
+		{"context named current", write("current"), "", "current", "current"},
+		{"no context", filepath.Join(t.TempDir(), "missing"), "", "", "current"},
+	} {
+		flags := Flags{Kubeconfig: tc.kubeconfig, Context: tc.flag}
+		if shown := pinContext(&flags); shown != tc.shown || flags.Context != tc.want {
+			t.Errorf("%s: shown %q, pinned %q, want %q and %q", tc.name, shown, flags.Context, tc.shown, tc.want)
+		}
+	}
+}
+
+func TestNewModelRunsKubectlInThePinnedContext(t *testing.T) {
+	dir := t.TempDir()
+	kubeconfig := filepath.Join(dir, "config")
+	if err := os.WriteFile(kubeconfig, []byte("apiVersion: v1\nkind: Config\ncurrent-context: staging\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(dir, "log")
+	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte("#!/bin/sh\necho \"$@\" >> '"+log+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+
+	flags := Flags{Kubeconfig: kubeconfig, PodSort: "creation=dsc", Style: "#04B575,#FFFF00,#FF0000"}
+	runtime, err := prepareRuntimeConfig(flags)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newModel(&flags, runtime)
+	if flags.Context != "staging" {
+		t.Fatalf("context for the API clients = %q, want staging", flags.Context)
+	}
+	m.Cluster().AddPod(model.NewPod(&v1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "api"}}))
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	_, describe := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("3")})
+	if describe == nil {
+		t.Fatal("no command for the describe action")
+	}
+	describe()
+	got, err := os.ReadFile(log)
+	if err != nil || !strings.HasPrefix(string(got), "--context staging describe pod") {
+		t.Fatalf("kubectl arguments = %q (%v), want the pinned context", got, err)
+	}
+}
 
 func TestPrepareRuntimeConfigSuccess(t *testing.T) {
 	runtime, err := prepareRuntimeConfig(Flags{

@@ -17,6 +17,7 @@ package client
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	v1 "k8s.io/api/core/v1"
@@ -39,6 +40,7 @@ type PodsController struct {
 	nodeSelector  labels.Selector
 	podSelector   labels.Selector
 	namespace     string
+	events        *sync.Mutex // one watch event or cleanup step at a time
 }
 
 func NewPodsController(kubeClient kubernetes.Interface, metricsClient metricsclientset.Interface, uiModel *model.PodsUIModel, nodeSelector labels.Selector, podSelector labels.Selector, namespace string) *PodsController {
@@ -49,6 +51,7 @@ func NewPodsController(kubeClient kubernetes.Interface, metricsClient metricscli
 		nodeSelector:  nodeSelector,
 		podSelector:   podSelector,
 		namespace:     namespace,
+		events:        &sync.Mutex{},
 	}
 }
 
@@ -163,7 +166,7 @@ func (m PodsController) startNodeWatch(ctx context.Context, cluster *model.Clust
 		v1.NamespaceAll, func(options *metav1.ListOptions) {
 			options.LabelSelector = m.nodeSelector.String()
 		})
-	_, nodeController := cache.NewInformer(
+	store, nodeController := cache.NewInformer(
 		nodeWatchList,
 		&v1.Node{},
 		time.Second*0,
@@ -207,6 +210,14 @@ func (m PodsController) startNodeWatch(ctx context.Context, cluster *model.Clust
 		},
 	)
 	go m.runController(ctx, "node watch", nodeController.Run)
+	go m.dropUnlisted(ctx, store, nodeController, func() map[string]func() {
+		known := map[string]func(){}
+		cluster.ForEachNode(func(n *model.Node) {
+			name := n.Name()
+			known[name] = func() { cluster.DeleteNode(name) }
+		})
+		return known
+	})
 }
 
 func (m PodsController) startPodWatch(ctx context.Context, cluster *model.Cluster) {
@@ -221,7 +232,7 @@ func (m PodsController) startPodWatch(ctx context.Context, cluster *model.Cluste
 			options.FieldSelector = fields.Everything().String()
 		})
 
-	_, podController := cache.NewInformer(
+	store, podController := cache.NewInformer(
 		podWatchList,
 		&v1.Pod{},
 		time.Second*0,
@@ -232,7 +243,9 @@ func (m PodsController) startPodWatch(ctx context.Context, cluster *model.Cluste
 					if !ok || p == nil {
 						panic(fmt.Sprintf("unexpected pod add object %T", obj))
 					}
-					if !isTerminalPod(p) {
+					if isTerminalPod(p) {
+						cluster.DeletePod(p.Namespace, p.Name)
+					} else {
 						cluster.AddPod(model.NewPod(p))
 					}
 				})
@@ -255,19 +268,38 @@ func (m PodsController) startPodWatch(ctx context.Context, cluster *model.Cluste
 					if isTerminalPod(p) {
 						cluster.DeletePod(p.Namespace, p.Name)
 					} else {
-						pod, ok := cluster.GetPod(p.Namespace, p.Name)
-						if !ok {
-							cluster.AddPod(model.NewPod(p))
-						} else {
-							pod.Update(p)
-							cluster.AddPod(pod)
-						}
+						cluster.AddPod(model.NewPod(p))
 					}
 				})
 			},
 		},
 	)
 	go m.runController(ctx, "pod watch", podController.Run)
+	go m.dropUnlisted(ctx, store, podController, func() map[string]func() {
+		known := map[string]func(){}
+		cluster.ForEachPod(func(p *model.Pod) {
+			namespace, name := p.Namespace(), p.Name()
+			known[namespace+"/"+name] = func() { cluster.DeletePod(namespace, name) }
+		})
+		return known
+	})
+}
+
+// dropUnlisted deletes the objects that went away between the initial fetch and
+// the first list of the watch, which never reports them. known returns the delete
+// function of every object in the cluster model, by store key.
+func (m PodsController) dropUnlisted(ctx context.Context, store cache.Store, controller cache.Controller, known func() map[string]func()) {
+	if !cache.WaitForCacheSync(ctx.Done(), controller.HasSynced) {
+		return
+	}
+	for key, drop := range known() {
+		// An object added again after the check must also reach the model after drop.
+		m.safeEvent("watch cleanup", func() {
+			if _, exists, err := store.GetByKey(key); err == nil && !exists {
+				drop()
+			}
+		})
+	}
 }
 
 func (m PodsController) startPodMetricsPoller(ctx context.Context, cluster *model.Cluster) {
@@ -316,15 +348,8 @@ func (m PodsController) refreshPodMetrics(ctx context.Context, cluster *model.Cl
 		return err
 	}
 
-	cluster.ForEachPod(func(p *model.Pod) {
-		p.ClearUsage()
-	})
-
+	usageByPod := make(map[string]v1.ResourceList, len(metricsList.Items))
 	for _, pm := range metricsList.Items {
-		pod, ok := cluster.GetPod(pm.Namespace, pm.Name)
-		if !ok {
-			continue
-		}
 		usage := v1.ResourceList{}
 		for _, c := range pm.Containers {
 			for rn, q := range c.Usage {
@@ -340,8 +365,12 @@ func (m PodsController) refreshPodMetrics(ctx context.Context, cluster *model.Cl
 		if _, ok := usage[v1.ResourceMemory]; !ok {
 			usage[v1.ResourceMemory] = resource.MustParse("0")
 		}
-		pod.SetUsage(usage)
+		usageByPod[pm.Namespace+"/"+pm.Name] = usage
 	}
+	// Set each pod once: clearing first would let a redraw show and sort by zeros.
+	cluster.ForEachPod(func(p *model.Pod) {
+		p.SetUsage(usageByPod[p.FullName()])
+	})
 	return nil
 }
 
@@ -364,6 +393,8 @@ func unwrapDeletedObject(obj interface{}) interface{} {
 }
 
 func (m PodsController) safeEvent(name string, fn func()) {
+	m.events.Lock()
+	defer m.events.Unlock()
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			m.uiModel.SetTransientStatus(fmt.Sprintf("%s failed: %v", name, recovered), 10*time.Second)

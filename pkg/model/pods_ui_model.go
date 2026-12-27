@@ -18,10 +18,12 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/charmbracelet/bubbles/paginator"
 	"github.com/charmbracelet/bubbles/textinput"
@@ -31,6 +33,7 @@ import (
 	"github.com/facette/natsort"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/lavluda/k8s-pods-viewer/pkg/pricing"
 )
@@ -148,6 +151,8 @@ type PodsUIModel struct {
 	kubeContext         string
 	selectedPod         objectKey
 	hasSelectedPod      bool
+	menuPodUID          types.UID
+	menuWorkloadRef     string // what the menu scales; a pod can get another owner
 	selectionPinned     bool
 	actionMenuOpen      bool
 	actionMenuIndex     int
@@ -211,7 +216,7 @@ func (u *PodsUIModel) Init() tea.Cmd {
 
 func (u *PodsUIModel) View() string {
 	if u.viewerOpen {
-		return u.renderViewer()
+		return dropTerminalControls(u.renderViewer())
 	}
 
 	stats := u.cluster.Stats()
@@ -257,7 +262,39 @@ func (u *PodsUIModel) View() string {
 	}
 
 	out := strings.TrimRight(header+"\n"+combinedBody+footer.String(), "\n")
-	return strings.TrimRight(out+u.renderActionOverlay(state), "\n")
+	return dropTerminalControls(strings.TrimRight(out+u.renderActionOverlay(state), "\n"))
+}
+
+var csiSequence = regexp.MustCompile(`\x1b\[([0-?]*)[ -/]*[@-~]`)
+
+// dropTerminalControls keeps colors and line breaks only. Logs, node info and
+// owner references are written by others and could otherwise drive the terminal,
+// for example set the clipboard, or show it in a misleading order.
+func dropTerminalControls(text string) string {
+	var b strings.Builder
+	writeText := func(s string) {
+		b.WriteString(strings.Map(func(r rune) rune {
+			if r != '\n' && unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
+				return -1
+			}
+			return r
+		}, s))
+	}
+	last := 0
+	for _, m := range csiSequence.FindAllStringSubmatchIndex(text, -1) {
+		writeText(text[last:m[0]])
+		if m[3] == m[1]-1 && text[m[3]] == 'm' && !strings.ContainsAny(text[m[2]:m[3]], "<=>?") {
+			b.WriteString(text[m[0]:m[1]])
+		}
+		last = m[1]
+	}
+	writeText(text[last:])
+	return b.String()
+}
+
+// plainText cleans a single value before the layout measures it.
+func plainText(value string) string {
+	return dropTerminalControls(ansi.Strip(value))
 }
 
 func (u *PodsUIModel) SetTransientStatus(status string, duration time.Duration) {
@@ -270,7 +307,7 @@ func (u *PodsUIModel) SetTransientStatus(status string, duration time.Duration) 
 	}
 
 	u.statusMu.Lock()
-	u.statusLine = strings.TrimSpace(status)
+	u.statusLine = strings.TrimSpace(plainText(status))
 	u.statusUntil = time.Now().Add(duration)
 	u.statusMu.Unlock()
 }
@@ -892,7 +929,7 @@ func (u *PodsUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		u.height = msg.Height
 		u.width = msg.Width
 		u.filterInput.Width = maxInt(24, minInt(72, msg.Width/2))
-		return u, podsTickCmd()
+		return u, nil
 	case tea.KeyMsg:
 		u.pauseAutoSortForKeyboard()
 		if u.viewerOpen {
@@ -1019,6 +1056,9 @@ func (u *PodsUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case podsTickMsg:
 		return u, podsTickCmd()
 	case podActionOutputMsg:
+		if !u.viewerOpen || msg.title != u.viewerTitle {
+			return u, nil // late output of a viewer that was closed
+		}
 		u.viewerLoading = false
 		if msg.err != nil {
 			if strings.TrimSpace(msg.body) == "" {
@@ -1029,7 +1069,6 @@ func (u *PodsUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			u.viewerBody = msg.body
 		}
-		u.viewerTitle = msg.title
 		u.viewerScroll = 0
 		return u, nil
 	case podExecFinishedMsg:
@@ -1126,7 +1165,7 @@ func (u *PodsUIModel) renderNodeUsagePanel(nodes []*Node, pods []*Pod, nodeAlias
 			existing.Add(q)
 			nodeUsage[pod.NodeName()][rn] = existing
 		}
-		for rn, q := range pod.Requested() {
+		for rn, q := range pod.scheduledRequests() {
 			existing := nodeAssigned[pod.NodeName()][rn]
 			existing.Add(q)
 			nodeAssigned[pod.NodeName()][rn] = existing
@@ -2136,7 +2175,7 @@ func summarizePodUsage(resourceName v1.ResourceName, used resource.Quantity, req
 	}
 
 	scale := resource.Quantity{}
-	if limit, ok := limits[resourceName]; ok {
+	if limit, ok := limits[resourceName]; ok && !limit.IsZero() {
 		summary.baselineLabel = formatResourceQuantity(resourceName, limit)
 		scale = limit
 		summary.hasBaseline = true
@@ -2177,8 +2216,13 @@ func formatResourceQuantity(resourceName v1.ResourceName, quantity resource.Quan
 	switch resourceName {
 	case v1.ResourceCPU:
 		return resource.NewMilliQuantity(quantity.MilliValue(), resource.DecimalSI).String()
-	default:
+	case v1.ResourceMemory, v1.ResourceStorage, v1.ResourceEphemeralStorage:
 		return formatBinaryQuantity(quantity)
+	default:
+		if strings.HasPrefix(string(resourceName), v1.ResourceHugePagesPrefix) {
+			return formatBinaryQuantity(quantity)
+		}
+		return quantity.String()
 	}
 }
 
