@@ -25,6 +25,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type podActionKind string
@@ -199,25 +200,43 @@ func pagePodCount(page podPageLayout) int {
 }
 
 func (u *PodsUIModel) ensureSelectedPod(pods []*Pod) int {
+	if u.hasSelectedPod {
+		for index, pod := range pods {
+			if pod.Namespace() == u.selectedPod.namespace && pod.Name() == u.selectedPod.name {
+				if pod.uid() != u.menuPodUID {
+					u.closeLostPodMenu("was replaced")
+				} else if scalableWorkloadRef(pod) != u.menuWorkloadRef {
+					u.closeLostPodMenu("has another owner now")
+				}
+				return index
+			}
+		}
+		reason := "is gone"
+		if _, ok := u.cluster.GetPod(u.selectedPod.namespace, u.selectedPod.name); ok && strings.TrimSpace(u.filterQuery) != "" {
+			reason = "no longer matches the filter"
+		}
+		u.closeLostPodMenu(reason)
+	}
+
 	if len(pods) == 0 {
 		u.hasSelectedPod = false
 		u.selectedPod = objectKey{}
 		u.selectionPinned = false
-		u.actionMenuOpen = false
-		u.containerMenuOpen = false
+		u.closeMenus()
 		return -1
-	}
-
-	if u.hasSelectedPod {
-		for index, pod := range pods {
-			if pod.Namespace() == u.selectedPod.namespace && pod.Name() == u.selectedPod.name {
-				return index
-			}
-		}
 	}
 
 	u.setSelectedPod(pods[0])
 	return 0
+}
+
+// closeLostPodMenu closes an open menu: it belongs to the pod it was opened for,
+// not to a replacement of the same name or to the next selection.
+func (u *PodsUIModel) closeLostPodMenu(reason string) {
+	if u.actionMenuOpen || u.confirmActionOpen || u.containerMenuOpen {
+		u.closeMenus()
+		u.SetTransientStatus(fmt.Sprintf("Pod %s/%s %s.", u.selectedPod.namespace, u.selectedPod.name, reason), 5*time.Second)
+	}
 }
 
 func (u *PodsUIModel) setSelectedPod(pod *Pod) {
@@ -432,10 +451,13 @@ func flattenGroupedPods(groups []podGroup) []*Pod {
 }
 
 func (u *PodsUIModel) openActionMenu() {
-	if u.buildPodListState().selectedPod == nil {
+	pod := u.buildPodListState().selectedPod
+	if pod == nil {
 		u.SetTransientStatus("No pods available to open.", 2*time.Second)
 		return
 	}
+	u.menuPodUID = pod.uid()
+	u.menuWorkloadRef = scalableWorkloadRef(pod)
 	u.selectionPinned = true
 	u.actionMenuOpen = true
 	u.confirmActionOpen = false
@@ -512,7 +534,7 @@ func (u *PodsUIModel) handleViewerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (u *PodsUIModel) handleActionMenuKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	state := u.buildPodListState()
 	pod := state.selectedPod
-	if pod == nil {
+	if pod == nil || !u.actionMenuOpen {
 		u.closeMenus()
 		return u, nil
 	}
@@ -551,7 +573,7 @@ func (u *PodsUIModel) handleActionMenuKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (u *PodsUIModel) handleConfirmActionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	state := u.buildPodListState()
 	pod := state.selectedPod
-	if pod == nil {
+	if pod == nil || !u.confirmActionOpen {
 		u.closeMenus()
 		return u, nil
 	}
@@ -586,7 +608,7 @@ func (u *PodsUIModel) handleConfirmActionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd
 func (u *PodsUIModel) handleContainerMenuKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	state := u.buildPodListState()
 	pod := state.selectedPod
-	if pod == nil {
+	if pod == nil || !u.containerMenuOpen {
 		u.closeMenus()
 		return u, nil
 	}
@@ -619,7 +641,7 @@ func (u *PodsUIModel) handleContainerMenuKey(msg tea.KeyMsg) (tea.Model, tea.Cmd
 func (u *PodsUIModel) resolvePodAction(action podActionKind) tea.Cmd {
 	state := u.buildPodListState()
 	pod := state.selectedPod
-	if pod == nil {
+	if pod == nil || !u.actionMenuOpen {
 		u.closeMenus()
 		return nil
 	}
@@ -701,7 +723,11 @@ func (u *PodsUIModel) kubectlArgs(args ...string) []string {
 // file while the viewer accepts the same path list the env var does.
 func (u *PodsUIModel) kubectl(args ...string) *exec.Cmd {
 	cmd := exec.Command("kubectl", args...)
-	if u.kubeconfig != "" {
+	if u.kubeContext == "" {
+		// Without a context the viewer runs on the in-cluster config. An empty
+		// kubeconfig makes kubectl do the same, whatever ~/.kube/config says.
+		cmd.Env = append(os.Environ(), "KUBECONFIG="+os.DevNull)
+	} else if u.kubeconfig != "" {
 		cmd.Env = append(os.Environ(), "KUBECONFIG="+u.kubeconfig)
 	}
 	return cmd
@@ -810,16 +836,17 @@ func (u *PodsUIModel) scaleWorkloadCmd(pod *Pod, delta int) tea.Cmd {
 	}
 }
 
+// scalableWorkloadRef names the API group: other groups have kinds of the same name.
 func scalableWorkloadRef(pod *Pod) string {
 	kind, name := pod.Workload()
-	switch strings.ToLower(kind) {
-	case "deployment":
-		return "deployment/" + name
-	case "statefulset":
-		return "statefulset/" + name
-	case "replicaset":
-		return "replicaset/" + name
-	case "replicationcontroller":
+	switch strings.ToLower(kind) + "." + pod.ownerGroup() {
+	case "deployment.apps":
+		return "deployment.apps/" + name
+	case "statefulset.apps":
+		return "statefulset.apps/" + name
+	case "replicaset.apps":
+		return "replicaset.apps/" + name
+	case "replicationcontroller.":
 		return "replicationcontroller/" + name
 	default:
 		return ""
@@ -1041,7 +1068,11 @@ func (u *PodsUIModel) renderViewer() string {
 	} else {
 		end := minInt(len(lines), u.viewerScroll+bodyHeight)
 		for _, line := range lines[u.viewerScroll:end] {
-			fmt.Fprintln(&b, fitANSIWidth(line, bodyWidth))
+			line = fitANSIWidth(line, bodyWidth)
+			if strings.Contains(line, "\x1b") {
+				line += ansi.ResetStyle
+			}
+			fmt.Fprintln(&b, line)
 		}
 	}
 	fmt.Fprintln(&b, renderSectionDividerForViewer(width))
@@ -1062,7 +1093,7 @@ func (u *PodsUIModel) viewerLines() []string {
 		return []string{"Loading..."}
 	}
 
-	body := strings.ReplaceAll(u.viewerBody, "\r\n", "\n")
+	body := dropTerminalControls(strings.NewReplacer("\r\n", "\n", "\t", "    ").Replace(u.viewerBody))
 	if strings.TrimSpace(body) == "" {
 		body = "No output."
 	}

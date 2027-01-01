@@ -31,7 +31,6 @@ type Node struct {
 	visible bool
 	node    v1.Node
 	pods    map[objectKey]*Pod
-	used    v1.ResourceList
 }
 
 // NodeDetails contains optional platform and machine metadata exposed by the
@@ -60,7 +59,6 @@ func NewNode(n *v1.Node) *Node {
 	node := &Node{
 		node: *n,
 		pods: map[objectKey]*Pod{},
-		used: v1.ResourceList{},
 	}
 
 	return node
@@ -97,17 +95,17 @@ func (n *Node) Details() NodeDetails {
 		Platform:         nodePlatform(labels, n.node.Spec.ProviderID),
 		AWS:              nodeIsAWS(labels, n.node.Spec.ProviderID),
 		InstanceType:     firstNonEmpty(labels["node.kubernetes.io/instance-type"], labels["beta.kubernetes.io/instance-type"]),
-		InstanceID:       providerInstanceID(n.node.Spec.ProviderID),
+		InstanceID:       plainText(providerInstanceID(n.node.Spec.ProviderID)),
 		ImageID:          firstNonEmpty(labels["eks.amazonaws.com/nodegroup-image"], labels["node.kubernetes.io/image-id"]),
 		Region:           firstNonEmpty(labels["topology.kubernetes.io/region"], labels["failure-domain.beta.kubernetes.io/region"]),
 		Zone:             firstNonEmpty(labels["topology.kubernetes.io/zone"], labels["failure-domain.beta.kubernetes.io/zone"]),
 		Pool:             nodePool(labels),
 		CapacityType:     nodeCapacityType(labels),
-		OS:               firstNonEmpty(labels["kubernetes.io/os"], labels["beta.kubernetes.io/os"], n.node.Status.NodeInfo.OperatingSystem),
-		Architecture:     firstNonEmpty(labels["kubernetes.io/arch"], labels["beta.kubernetes.io/arch"], n.node.Status.NodeInfo.Architecture),
-		OSImage:          n.node.Status.NodeInfo.OSImage,
-		KubeletVersion:   n.node.Status.NodeInfo.KubeletVersion,
-		ContainerRuntime: n.node.Status.NodeInfo.ContainerRuntimeVersion,
+		OS:               firstNonEmpty(labels["kubernetes.io/os"], labels["beta.kubernetes.io/os"], plainText(n.node.Status.NodeInfo.OperatingSystem)),
+		Architecture:     firstNonEmpty(labels["kubernetes.io/arch"], labels["beta.kubernetes.io/arch"], plainText(n.node.Status.NodeInfo.Architecture)),
+		OSImage:          plainText(n.node.Status.NodeInfo.OSImage),
+		KubeletVersion:   plainText(n.node.Status.NodeInfo.KubeletVersion),
+		ContainerRuntime: plainText(n.node.Status.NodeInfo.ContainerRuntimeVersion),
 	}
 	return details
 }
@@ -221,31 +219,13 @@ func (n *Node) BindPod(pod *Pod) {
 		namespace: pod.Namespace(),
 		name:      pod.Name(),
 	}
-	_, alreadyBound := n.pods[key]
 	n.pods[key] = pod
-
-	if !alreadyBound {
-		for rn, q := range pod.Requested() {
-			existing := n.used[rn]
-			existing.Add(q)
-			n.used[rn] = existing
-		}
-	}
 }
 
 func (n *Node) DeletePod(namespace string, name string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	key := objectKey{namespace: namespace, name: name}
-	if p, ok := n.pods[key]; ok {
-		// subtract the pod requests
-		for rn, q := range p.Requested() {
-			existing := n.used[rn]
-			existing.Sub(q)
-			n.used[rn] = existing
-		}
-		delete(n.pods, key)
-	}
+	delete(n.pods, objectKey{namespace: namespace, name: name})
 }
 
 func (n *Node) Allocatable() v1.ResourceList {
@@ -259,8 +239,8 @@ func (n *Node) Used() v1.ResourceList {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
 	used := v1.ResourceList{}
-	for rn, q := range n.used {
-		used[rn] = q.DeepCopy()
+	for _, p := range n.pods {
+		addResources(used, p.scheduledRequests())
 	}
 	return used
 }

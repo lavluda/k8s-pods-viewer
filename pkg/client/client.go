@@ -45,20 +45,27 @@ func NewMetrics(kubeconfig, context string) (*metricsclientset.Clientset, error)
 	return metricsclientset.NewForConfig(config)
 }
 
+// ResolveContextName returns the name to show for the context in use.
 func ResolveContextName(kubeconfig, context string) string {
+	if name, ok := ResolveContext(kubeconfig, context); ok {
+		return name
+	}
+	return "current"
+}
+
+// ResolveContext returns the context in use, or false when neither the argument
+// nor the kubeconfig names one.
+func ResolveContext(kubeconfig, context string) (string, bool) {
 	if strings.TrimSpace(context) != "" {
-		return context
+		return context, true
 	}
 	// RawConfig ignores the CurrentContext override, so it only reflects
 	// the kubeconfig file's own current-context when no override is given.
 	config, err := clientConfig(kubeconfig, context).RawConfig()
-	if err != nil {
-		return "current"
+	if err != nil || strings.TrimSpace(config.CurrentContext) == "" {
+		return "", false
 	}
-	if strings.TrimSpace(config.CurrentContext) != "" {
-		return config.CurrentContext
-	}
-	return "current"
+	return config.CurrentContext, true
 }
 
 func getConfig(kubeconfig, context string) (*rest.Config, error) {

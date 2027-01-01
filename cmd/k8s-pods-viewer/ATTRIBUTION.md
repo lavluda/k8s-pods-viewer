@@ -45,8 +45,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## github.com/aws/aws-sdk-go-v2
 
 * Name: github.com/aws/aws-sdk-go-v2
-* Version: v1.47.6
-* License: [Apache-2.0](https://github.com/aws/aws-sdk-go-v2/blob/v1.47.6/LICENSE.txt)
+* Version: v1.47.7
+* License: [Apache-2.0](https://github.com/aws/aws-sdk-go-v2/blob/v1.47.7/LICENSE.txt)
 
 ```
 
@@ -257,8 +257,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## github.com/aws/aws-sdk-go-v2/config
 
 * Name: github.com/aws/aws-sdk-go-v2/config
-* Version: v1.33.14
-* License: [Apache-2.0](https://github.com/aws/aws-sdk-go-v2/blob/config/v1.33.14/config/LICENSE.txt)
+* Version: v1.33.15
+* License: [Apache-2.0](https://github.com/aws/aws-sdk-go-v2/blob/config/v1.33.15/config/LICENSE.txt)
 
 ```
 
@@ -469,8 +469,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## github.com/aws/aws-sdk-go-v2/credentials
 
 * Name: github.com/aws/aws-sdk-go-v2/credentials
-* Version: v1.20.14
-* License: [Apache-2.0](https://github.com/aws/aws-sdk-go-v2/blob/credentials/v1.20.14/credentials/LICENSE.txt)
+* Version: v1.20.15
+* License: [Apache-2.0](https://github.com/aws/aws-sdk-go-v2/blob/credentials/v1.20.15/credentials/LICENSE.txt)
 
 ```
 
@@ -681,8 +681,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## github.com/aws/aws-sdk-go-v2/feature/ec2/imds
 
 * Name: github.com/aws/aws-sdk-go-v2/feature/ec2/imds
-* Version: v1.20.6
-* License: [Apache-2.0](https://github.com/aws/aws-sdk-go-v2/blob/feature/ec2/imds/v1.20.6/feature/ec2/imds/LICENSE.txt)
+* Version: v1.20.7
+* License: [Apache-2.0](https://github.com/aws/aws-sdk-go-v2/blob/feature/ec2/imds/v1.20.7/feature/ec2/imds/LICENSE.txt)
 
 ```
 
@@ -893,8 +893,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## github.com/aws/aws-sdk-go-v2/internal/configsources
 
 * Name: github.com/aws/aws-sdk-go-v2/internal/configsources
-* Version: v1.5.9
-* License: [Apache-2.0](https://github.com/aws/aws-sdk-go-v2/blob/internal/configsources/v1.5.9/internal/configsources/LICENSE.txt)
+* Version: v1.5.10
+* License: [Apache-2.0](https://github.com/aws/aws-sdk-go-v2/blob/internal/configsources/v1.5.10/internal/configsources/LICENSE.txt)
 
 ```
 
@@ -1105,8 +1105,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## github.com/aws/aws-sdk-go-v2/internal/endpoints/v2
 
 * Name: github.com/aws/aws-sdk-go-v2/internal/endpoints/v2
-* Version: v2.8.9
-* License: [Apache-2.0](https://github.com/aws/aws-sdk-go-v2/blob/internal/endpoints/v2.8.9/internal/endpoints/v2/LICENSE.txt)
+* Version: v2.8.10
+* License: [Apache-2.0](https://github.com/aws/aws-sdk-go-v2/blob/internal/endpoints/v2.8.10/internal/endpoints/v2/LICENSE.txt)
 
 ```
 
@@ -1317,8 +1317,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## github.com/aws/aws-sdk-go-v2/internal/sync/singleflight
 
 * Name: github.com/aws/aws-sdk-go-v2/internal/sync/singleflight
-* Version: v1.47.6
-* License: [BSD-3-Clause](https://github.com/aws/aws-sdk-go-v2/blob/v1.47.6/internal/sync/singleflight/LICENSE)
+* Version: v1.47.7
+* License: [BSD-3-Clause](https://github.com/aws/aws-sdk-go-v2/blob/v1.47.7/internal/sync/singleflight/LICENSE)
 
 ```
 Copyright (c) 2009 The Go Authors. All rights reserved.
@@ -1355,8 +1355,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## github.com/aws/aws-sdk-go-v2/internal/v4a
 
 * Name: github.com/aws/aws-sdk-go-v2/internal/v4a
-* Version: v1.5.9
-* License: [Apache-2.0](https://github.com/aws/aws-sdk-go-v2/blob/internal/v4a/v1.5.9/internal/v4a/LICENSE.txt)
+* Version: v1.5.10
+* License: [Apache-2.0](https://github.com/aws/aws-sdk-go-v2/blob/internal/v4a/v1.5.10/internal/v4a/LICENSE.txt)
 
 ```
 
@@ -1567,8 +1567,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## github.com/aws/aws-sdk-go-v2/service/ec2
 
 * Name: github.com/aws/aws-sdk-go-v2/service/ec2
-* Version: v1.344.0
-* License: [Apache-2.0](https://github.com/aws/aws-sdk-go-v2/blob/service/ec2/v1.344.0/service/ec2/LICENSE.txt)
+* Version: v1.344.1
+* License: [Apache-2.0](https://github.com/aws/aws-sdk-go-v2/blob/service/ec2/v1.344.1/service/ec2/LICENSE.txt)
 
 ```
 
@@ -1991,8 +1991,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## github.com/aws/aws-sdk-go-v2/service/internal/presigned-url
 
 * Name: github.com/aws/aws-sdk-go-v2/service/internal/presigned-url
-* Version: v1.14.9
-* License: [Apache-2.0](https://github.com/aws/aws-sdk-go-v2/blob/service/internal/presigned-url/v1.14.9/service/internal/presigned-url/LICENSE.txt)
+* Version: v1.14.10
+* License: [Apache-2.0](https://github.com/aws/aws-sdk-go-v2/blob/service/internal/presigned-url/v1.14.10/service/internal/presigned-url/LICENSE.txt)
 
 ```
 
@@ -2203,8 +2203,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## github.com/aws/aws-sdk-go-v2/service/pricing
 
 * Name: github.com/aws/aws-sdk-go-v2/service/pricing
-* Version: v1.51.3
-* License: [Apache-2.0](https://github.com/aws/aws-sdk-go-v2/blob/service/pricing/v1.51.3/service/pricing/LICENSE.txt)
+* Version: v1.51.4
+* License: [Apache-2.0](https://github.com/aws/aws-sdk-go-v2/blob/service/pricing/v1.51.4/service/pricing/LICENSE.txt)
 
 ```
 
@@ -2415,8 +2415,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## github.com/aws/aws-sdk-go-v2/service/signin
 
 * Name: github.com/aws/aws-sdk-go-v2/service/signin
-* Version: v1.12.2
-* License: [Apache-2.0](https://github.com/aws/aws-sdk-go-v2/blob/service/signin/v1.12.2/service/signin/LICENSE.txt)
+* Version: v1.12.3
+* License: [Apache-2.0](https://github.com/aws/aws-sdk-go-v2/blob/service/signin/v1.12.3/service/signin/LICENSE.txt)
 
 ```
 
@@ -2627,8 +2627,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## github.com/aws/aws-sdk-go-v2/service/sso
 
 * Name: github.com/aws/aws-sdk-go-v2/service/sso
-* Version: v1.39.2
-* License: [Apache-2.0](https://github.com/aws/aws-sdk-go-v2/blob/service/sso/v1.39.2/service/sso/LICENSE.txt)
+* Version: v1.39.3
+* License: [Apache-2.0](https://github.com/aws/aws-sdk-go-v2/blob/service/sso/v1.39.3/service/sso/LICENSE.txt)
 
 ```
 
@@ -2839,8 +2839,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## github.com/aws/aws-sdk-go-v2/service/ssooidc
 
 * Name: github.com/aws/aws-sdk-go-v2/service/ssooidc
-* Version: v1.44.2
-* License: [Apache-2.0](https://github.com/aws/aws-sdk-go-v2/blob/service/ssooidc/v1.44.2/service/ssooidc/LICENSE.txt)
+* Version: v1.44.3
+* License: [Apache-2.0](https://github.com/aws/aws-sdk-go-v2/blob/service/ssooidc/v1.44.3/service/ssooidc/LICENSE.txt)
 
 ```
 
@@ -3051,8 +3051,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## github.com/aws/aws-sdk-go-v2/service/sts
 
 * Name: github.com/aws/aws-sdk-go-v2/service/sts
-* Version: v1.51.7
-* License: [Apache-2.0](https://github.com/aws/aws-sdk-go-v2/blob/service/sts/v1.51.7/service/sts/LICENSE.txt)
+* Version: v1.51.8
+* License: [Apache-2.0](https://github.com/aws/aws-sdk-go-v2/blob/service/sts/v1.51.8/service/sts/LICENSE.txt)
 
 ```
 
@@ -3585,8 +3585,8 @@ SOFTWARE.
 ## github.com/charmbracelet/bubbletea
 
 * Name: github.com/charmbracelet/bubbletea
-* Version: v1.3.10
-* License: [MIT](https://github.com/charmbracelet/bubbletea/blob/v1.3.10/LICENSE)
+* Version: v1.3.11
+* License: [MIT](https://github.com/charmbracelet/bubbletea/blob/v1.3.11/LICENSE)
 
 ```
 MIT License
@@ -3709,8 +3709,8 @@ SOFTWARE.
 ## github.com/charmbracelet/x/ansi
 
 * Name: github.com/charmbracelet/x/ansi
-* Version: v0.11.9
-* License: [MIT](https://github.com/charmbracelet/x/blob/ansi/v0.11.9/ansi/LICENSE)
+* Version: v0.12.0
+* License: [MIT](https://github.com/charmbracelet/x/blob/ansi/v0.12.0/ansi/LICENSE)
 
 ```
 MIT License
@@ -8696,8 +8696,8 @@ limitations under the License.
 ## golang.org/x/net
 
 * Name: golang.org/x/net
-* Version: v0.62.0
-* License: [BSD-3-Clause](https://cs.opensource.google/go/x/net/+/v0.62.0:LICENSE)
+* Version: v0.64.0
+* License: [BSD-3-Clause](https://cs.opensource.google/go/x/net/+/v0.64.0:LICENSE)
 
 ```
 Copyright 2009 The Go Authors.
@@ -8770,8 +8770,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## golang.org/x/sys/unix
 
 * Name: golang.org/x/sys/unix
-* Version: v0.49.0
-* License: [BSD-3-Clause](https://cs.opensource.google/go/x/sys/+/v0.49.0:LICENSE)
+* Version: v0.50.0
+* License: [BSD-3-Clause](https://cs.opensource.google/go/x/sys/+/v0.50.0:LICENSE)
 
 ```
 Copyright 2009 The Go Authors.
@@ -8807,8 +8807,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## golang.org/x/term
 
 * Name: golang.org/x/term
-* Version: v0.47.0
-* License: [BSD-3-Clause](https://cs.opensource.google/go/x/term/+/v0.47.0:LICENSE)
+* Version: v0.48.0
+* License: [BSD-3-Clause](https://cs.opensource.google/go/x/term/+/v0.48.0:LICENSE)
 
 ```
 Copyright 2009 The Go Authors.
@@ -8844,8 +8844,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## golang.org/x/text
 
 * Name: golang.org/x/text
-* Version: v0.43.0
-* License: [BSD-3-Clause](https://cs.opensource.google/go/x/text/+/v0.43.0:LICENSE)
+* Version: v0.44.0
+* License: [BSD-3-Clause](https://cs.opensource.google/go/x/text/+/v0.44.0:LICENSE)
 
 ```
 Copyright 2009 The Go Authors.
@@ -9028,8 +9028,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## k8s.io/api
 
 * Name: k8s.io/api
-* Version: v0.37.2
-* License: [Apache-2.0](https://github.com/kubernetes/api/blob/v0.37.2/LICENSE)
+* Version: v0.37.3
+* License: [Apache-2.0](https://github.com/kubernetes/api/blob/v0.37.3/LICENSE)
 
 ```
 
@@ -9240,8 +9240,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## k8s.io/apimachinery/pkg
 
 * Name: k8s.io/apimachinery/pkg
-* Version: v0.37.2
-* License: [Apache-2.0](https://github.com/kubernetes/apimachinery/blob/v0.37.2/LICENSE)
+* Version: v0.37.3
+* License: [Apache-2.0](https://github.com/kubernetes/apimachinery/blob/v0.37.3/LICENSE)
 
 ```
 
@@ -9452,8 +9452,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## k8s.io/apimachinery/third_party/forked/golang
 
 * Name: k8s.io/apimachinery/third_party/forked/golang
-* Version: v0.37.2
-* License: [BSD-3-Clause](https://github.com/kubernetes/apimachinery/blob/v0.37.2/third_party/forked/golang/LICENSE)
+* Version: v0.37.3
+* License: [BSD-3-Clause](https://github.com/kubernetes/apimachinery/blob/v0.37.3/third_party/forked/golang/LICENSE)
 
 ```
 Copyright (c) 2009 The Go Authors. All rights reserved.
@@ -9489,8 +9489,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## k8s.io/client-go
 
 * Name: k8s.io/client-go
-* Version: v0.37.2
-* License: [Apache-2.0](https://github.com/kubernetes/client-go/blob/v0.37.2/LICENSE)
+* Version: v0.37.3
+* License: [Apache-2.0](https://github.com/kubernetes/client-go/blob/v0.37.3/LICENSE)
 
 ```
 
@@ -10363,8 +10363,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## k8s.io/metrics/pkg
 
 * Name: k8s.io/metrics/pkg
-* Version: v0.37.2
-* License: [Apache-2.0](https://github.com/kubernetes/metrics/blob/v0.37.2/LICENSE)
+* Version: v0.37.3
+* License: [Apache-2.0](https://github.com/kubernetes/metrics/blob/v0.37.3/LICENSE)
 
 ```
                                  Apache License

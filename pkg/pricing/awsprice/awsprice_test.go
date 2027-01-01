@@ -421,3 +421,65 @@ func TestPricingOSMapping(t *testing.T) {
 		t.Errorf("spotProductDescription(Windows) = %q, want Windows", got)
 	}
 }
+
+// pagedSpot returns one page per call and an empty first page, as EC2 may.
+type pagedSpot struct {
+	pages   [][]ec2types.SpotPrice
+	lastErr error
+}
+
+func (f *pagedSpot) DescribeSpotPriceHistory(_ context.Context, params *ec2.DescribeSpotPriceHistoryInput, _ ...func(*ec2.Options)) (*ec2.DescribeSpotPriceHistoryOutput, error) {
+	index := len(aws.ToString(params.NextToken))
+	if f.lastErr != nil && index == len(f.pages)-1 {
+		return nil, f.lastErr
+	}
+	out := &ec2.DescribeSpotPriceHistoryOutput{SpotPriceHistory: f.pages[index]}
+	if index+1 < len(f.pages) {
+		out.NextToken = aws.String("xxxxxxxx"[:index+1])
+	}
+	return out, nil
+}
+
+func TestProviderReadsAllSpotPricePages(t *testing.T) {
+	price := func(zone, usd string) ec2types.SpotPrice {
+		return ec2types.SpotPrice{
+			AvailabilityZone: aws.String(zone), InstanceType: "m5.large", ProductDescription: "Linux/UNIX",
+			SpotPrice: aws.String(usd), Timestamp: aws.Time(time.Now()),
+		}
+	}
+	spot := &pagedSpot{pages: [][]ec2types.SpotPrice{{}, {price("eu-west-1a", "0.03")}, {price("eu-west-1b", "0.04")}}}
+	p := testProvider(t, &fakePricing{docs: []string{priceListDoc("0.107")}}, spot)
+
+	specs := map[string]float64{"eu-west-1a": 0.03, "eu-west-1b": 0.04}
+	for zone := range specs {
+		p.HourlyPrice(viewerpricing.NodeSpec{InstanceType: "m5.large", Zone: zone, CapacityType: "spot", OS: "linux"})
+	}
+	p.refresh(context.Background())
+	for zone, want := range specs {
+		got, _, fallback := p.HourlyPriceWithFallback(viewerpricing.NodeSpec{InstanceType: "m5.large", Zone: zone, CapacityType: "spot", OS: "linux"})
+		if got != want || fallback {
+			t.Fatalf("%s price = %v (fallback %t), want the spot price %v", zone, got, fallback, want)
+		}
+	}
+}
+
+func TestProviderKeepsSpotPagesReadBeforeAFailure(t *testing.T) {
+	spot := &pagedSpot{lastErr: errors.New("UnauthorizedOperation"), pages: [][]ec2types.SpotPrice{{{
+		AvailabilityZone: aws.String("eu-west-1a"), InstanceType: "m5.large", ProductDescription: "Linux/UNIX",
+		SpotPrice: aws.String("0.03"), Timestamp: aws.Time(time.Now()),
+	}}, {}}}
+	p := testProvider(t, &fakePricing{docs: []string{priceListDoc("0.107")}}, spot)
+	read := viewerpricing.NodeSpec{InstanceType: "m5.large", Zone: "eu-west-1a", CapacityType: "spot", OS: "linux"}
+	unread := read
+	unread.Zone = "eu-west-1b"
+	p.HourlyPrice(read)
+	p.HourlyPrice(unread)
+	p.refresh(context.Background())
+
+	if got, _, fallback := p.HourlyPriceWithFallback(read); got != 0.03 || fallback {
+		t.Fatalf("price = %v (fallback %t), want the spot price from the first page", got, fallback)
+	}
+	if got := p.SpotFallbackReason(unread); got != "pricing access denied" {
+		t.Fatalf("SpotFallbackReason() = %q, want the error of the second page", got)
+	}
+}

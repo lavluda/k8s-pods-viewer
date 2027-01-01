@@ -18,16 +18,22 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Set up Go
-      uses: actions/setup-go@v5
+      uses: actions/setup-go@v7
       with:
         go-version: 'stable'
         check-latest: true
 
     - name: Build
       run: make build
+
+    - name: Vet
+      run: go vet ./...
+
+    - name: Test with the race detector
+      run: go test -race ./...
 
     - name: Test
       run: make test-release

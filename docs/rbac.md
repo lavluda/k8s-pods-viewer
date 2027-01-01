@@ -48,7 +48,8 @@ Pod actions need additional permissions:
 - logs: `get` on `pods/log`
 - exec: `create` on `pods/exec`
 - kill: `delete` on `pods`
-- scale: `get` and `update` on the workload's `scale` subresource
+- scale: `get` on the workload and `patch` on its `scale` subresource, for example
+  `deployments` and `deployments/scale` in the `apps` API group
 
 Check the current identity before launching:
 

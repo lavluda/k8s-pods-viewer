@@ -16,6 +16,7 @@ package model
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +24,7 @@ import (
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 type PodHealthSeverity int
@@ -89,6 +91,12 @@ func (p *Pod) Name() string {
 	return p.pod.Name
 }
 
+func (p *Pod) uid() types.UID {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.pod.UID
+}
+
 // Containers returns the regular container names in spec order.
 func (p *Pod) Containers() []string {
 	p.mu.RLock()
@@ -140,10 +148,13 @@ func (p *Pod) Workload() (kind, name string) {
 	p.mu.RUnlock()
 
 	if owner := controllerOwnerRef(ownerRefs); owner != nil {
-		kind = owner.Kind
-		name = owner.Name
+		kind = plainText(owner.Kind)
+		name = plainText(owner.Name)
 		if owner.Kind == "ReplicaSet" {
-			if deploymentName, ok := deploymentNameFromReplicaSet(owner.Name); ok {
+			// Deployments put the ReplicaSet name suffix in this label. Without it the
+			// ReplicaSet has another owner, or none, and there is no Deployment to scale.
+			hash := labels["pod-template-hash"]
+			if deploymentName, ok := strings.CutSuffix(owner.Name, "-"+hash); ok && hash != "" {
 				return "Deployment", deploymentName
 			}
 		}
@@ -154,6 +165,21 @@ func (p *Pod) Workload() (kind, name string) {
 		return "App", appName
 	}
 	return "Pod", name
+}
+
+// ownerGroup returns the API group of the pod's controller, "" for the core group.
+func (p *Pod) ownerGroup() string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	owner := controllerOwnerRef(p.pod.OwnerReferences)
+	if owner == nil {
+		return ""
+	}
+	group, _, ok := strings.Cut(owner.APIVersion, "/")
+	if !ok {
+		return ""
+	}
+	return group
 }
 
 func (p *Pod) Health() PodHealth {
@@ -237,6 +263,22 @@ func (p *Pod) Created() time.Time {
 	return p.pod.CreationTimestamp.Time
 }
 
+// runningContainersLocked returns the containers that run for the life of the pod:
+// regular ones and sidecars.
+func (p *Pod) runningContainersLocked() []v1.Container {
+	var containers []v1.Container
+	for _, c := range p.pod.Spec.InitContainers {
+		if isSidecar(c) {
+			containers = append(containers, c)
+		}
+	}
+	return append(containers, p.pod.Spec.Containers...)
+}
+
+func isSidecar(c v1.Container) bool {
+	return c.RestartPolicy != nil && *c.RestartPolicy == v1.ContainerRestartPolicyAlways
+}
+
 // Requested returns the sum of the resources requested by the pod.
 // Also include resources for init containers that are sidecars as described in
 // https://kubernetes.io/blog/2023/08/25/native-sidecar-containers .
@@ -244,49 +286,134 @@ func (p *Pod) Requested() v1.ResourceList {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	requested := v1.ResourceList{}
-	for _, c := range p.pod.Spec.InitContainers {
-		if c.RestartPolicy == nil || *c.RestartPolicy != v1.ContainerRestartPolicyAlways {
-			continue
-		}
-		for rn, q := range c.Resources.Requests {
-			existing := requested[rn]
-			existing.Add(q)
-			requested[rn] = existing
-		}
+	for _, c := range p.runningContainersLocked() {
+		addResources(requested, c.Resources.Requests)
 	}
-	for _, c := range p.pod.Spec.Containers {
-		for rn, q := range c.Resources.Requests {
-			existing := requested[rn]
-			existing.Add(q)
-			requested[rn] = existing
-		}
+	if p.pod.Spec.Resources != nil {
+		maps.Copy(requested, p.pod.Spec.Resources.Requests)
 	}
 	requested[v1.ResourcePods] = resource.MustParse("1")
 	return requested
 }
 
+// scheduledRequests returns what the scheduler reserves on the node, including
+// init container steps, pod overhead and an unfinished in-place resize. Same rule
+// as PodRequests in k8s.io/component-helpers/resource.
+func (p *Pod) scheduledRequests() v1.ResourceList {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	spec, status := p.pod.Spec, p.pod.Status
+
+	infeasible := false // the kubelet refused the resize, so the new spec does not count
+	for _, c := range status.Conditions {
+		if c.Type == v1.PodResizePending {
+			infeasible = c.Reason == v1.PodReasonInfeasible
+			break
+		}
+	}
+	containerStatuses := map[string]v1.ContainerStatus{}
+	for _, cs := range append(append([]v1.ContainerStatus(nil), status.InitContainerStatuses...), status.ContainerStatuses...) {
+		containerStatuses[cs.Name] = cs
+	}
+	allocated := func(c v1.Container) v1.ResourceList {
+		if cs := containerStatuses[c.Name]; cs.AllocatedResources != nil {
+			return cs.AllocatedResources
+		}
+		if infeasible {
+			return nil
+		}
+		return c.Resources.Requests
+	}
+	actuated := func(c v1.Container) v1.ResourceList {
+		if cs := containerStatuses[c.Name]; cs.Resources != nil && cs.Resources.Requests != nil {
+			return cs.Resources.Requests
+		}
+		return allocated(c)
+	}
+
+	requested := v1.ResourceList{}
+	if !infeasible {
+		raiseResources(requested, sumRequests(spec, func(c v1.Container) v1.ResourceList { return c.Resources.Requests }))
+	}
+	if status.AllocatedResources != nil && status.Resources != nil && status.Resources.Requests != nil {
+		raiseResources(requested, status.AllocatedResources)
+		raiseResources(requested, status.Resources.Requests)
+	} else {
+		raiseResources(requested, sumRequests(spec, allocated))
+		raiseResources(requested, sumRequests(spec, actuated))
+	}
+
+	if spec.Resources != nil && len(spec.Resources.Requests) > 0 {
+		podLevel := v1.ResourceList{}
+		if !infeasible || status.Resources == nil {
+			raiseResources(podLevel, spec.Resources.Requests)
+		}
+		if status.Resources != nil {
+			raiseResources(podLevel, status.Resources.Requests)
+			raiseResources(podLevel, status.AllocatedResources)
+		}
+		for rn, q := range podLevel {
+			if rn == v1.ResourceCPU || rn == v1.ResourceMemory || strings.HasPrefix(string(rn), v1.ResourceHugePagesPrefix) {
+				requested[rn] = q
+			}
+		}
+	}
+	addResources(requested, spec.Overhead)
+	requested[v1.ResourcePods] = resource.MustParse("1")
+	return requested
+}
+
+// sumRequests adds up the containers that run together, or takes the largest init
+// container step, which includes the sidecars started before it, when that is higher.
+// https://kubernetes.io/docs/concepts/workloads/pods/init-containers/#resource-sharing-within-containers
+func sumRequests(spec v1.PodSpec, requests func(v1.Container) v1.ResourceList) v1.ResourceList {
+	sidecars, steps := v1.ResourceList{}, v1.ResourceList{}
+	for _, c := range spec.InitContainers {
+		if isSidecar(c) {
+			addResources(sidecars, requests(c))
+			continue
+		}
+		step := v1.ResourceList{}
+		addResources(step, sidecars)
+		addResources(step, requests(c))
+		raiseResources(steps, step)
+	}
+	for _, c := range spec.Containers {
+		addResources(sidecars, requests(c))
+	}
+	raiseResources(sidecars, steps)
+	return sidecars
+}
+
+// raiseResources sets lhs = max(lhs, rhs)
+func raiseResources(lhs, rhs v1.ResourceList) {
+	for rn, q := range rhs {
+		if existing, ok := lhs[rn]; !ok || q.Cmp(existing) > 0 {
+			lhs[rn] = q.DeepCopy()
+		}
+	}
+}
+
 // Limits returns the sum of the resources limited by the pod.
-// Includes sidecar-style init containers.
+// Includes sidecar-style init containers. A resource that one of the containers
+// may use without a limit has no pod limit.
 func (p *Pod) Limits() v1.ResourceList {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	limits := v1.ResourceList{}
-	for _, c := range p.pod.Spec.InitContainers {
-		if c.RestartPolicy == nil || *c.RestartPolicy != v1.ContainerRestartPolicyAlways {
-			continue
-		}
-		for rn, q := range c.Resources.Limits {
-			existing := limits[rn]
-			existing.Add(q)
-			limits[rn] = existing
+	containers := p.runningContainersLocked()
+	for _, c := range containers {
+		addResources(limits, c.Resources.Limits)
+	}
+	for _, rn := range []v1.ResourceName{v1.ResourceCPU, v1.ResourceMemory, v1.ResourceEphemeralStorage} {
+		for _, c := range containers {
+			if limit := c.Resources.Limits[rn]; limit.IsZero() {
+				delete(limits, rn)
+			}
 		}
 	}
-	for _, c := range p.pod.Spec.Containers {
-		for rn, q := range c.Resources.Limits {
-			existing := limits[rn]
-			existing.Add(q)
-			limits[rn] = existing
-		}
+	if p.pod.Spec.Resources != nil {
+		maps.Copy(limits, p.pod.Spec.Resources.Limits)
 	}
 	return limits
 }
@@ -328,24 +455,6 @@ func controllerOwnerRef(ownerRefs []metav1.OwnerReference) *metav1.OwnerReferenc
 	return &owner
 }
 
-func deploymentNameFromReplicaSet(name string) (string, bool) {
-	idx := strings.LastIndexByte(name, '-')
-	if idx <= 0 || idx == len(name)-1 {
-		return "", false
-	}
-
-	suffix := name[idx+1:]
-	if len(suffix) < 6 || len(suffix) > 10 {
-		return "", false
-	}
-	for _, ch := range suffix {
-		if (ch < 'a' || ch > 'z') && (ch < '0' || ch > '9') {
-			return "", false
-		}
-	}
-	return name[:idx], true
-}
-
 func isCriticalReason(reason string) bool {
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
@@ -373,7 +482,7 @@ func shortStatusReason(reason string) string {
 	case "CreateContainerConfigError":
 		return "ConfigError"
 	default:
-		return reason
+		return plainText(reason)
 	}
 }
 

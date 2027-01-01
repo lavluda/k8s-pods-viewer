@@ -372,7 +372,7 @@ func TestPopupOverlayIsNotClipped(t *testing.T) {
 						Namespace: "default",
 						Name:      fmt.Sprintf("api-%d", i),
 						OwnerReferences: []metav1.OwnerReference{{
-							Kind: "StatefulSet", Name: "api", Controller: &controller,
+							APIVersion: "apps/v1", Kind: "StatefulSet", Name: "api", Controller: &controller,
 						}},
 					},
 					Spec:   v1.PodSpec{Containers: []v1.Container{{Name: "app"}}},

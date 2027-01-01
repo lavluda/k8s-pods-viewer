@@ -26,7 +26,6 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/lavluda/k8s-pods-viewer/pkg/client"
-	"github.com/lavluda/k8s-pods-viewer/pkg/model"
 	"github.com/lavluda/k8s-pods-viewer/pkg/pricing/awsprice"
 )
 
@@ -64,11 +63,7 @@ func main() {
 		log.Fatal(err)
 	}
 
-	m := model.NewPodsUIModel(flags.PodSort, runtime.style)
-	m.SetResources(runtime.resources)
-	m.SetContextName(client.ResolveContextName(flags.Kubeconfig, flags.Context))
-	m.SetNamespace(runtime.namespace)
-	m.SetKubectlConfig(flags.Kubeconfig, flags.Context)
+	m := newModel(&flags, runtime)
 	configureClientLogging(m)
 
 	cs, err := client.NewKubernetes(flags.Kubeconfig, flags.Context)

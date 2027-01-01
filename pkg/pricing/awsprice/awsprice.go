@@ -353,13 +353,22 @@ func (p *Provider) fetchSpot(ctx context.Context, region string, specs []viewerp
 		products = append(products, description)
 	}
 
-	out, err := client.DescribeSpotPriceHistory(ctx, &ec2.DescribeSpotPriceHistoryInput{
+	// A page can be empty or end mid-list, so prices are complete after the last one.
+	// After a failure the pages read so far still count.
+	var history []ec2types.SpotPrice
+	var pageErr error
+	pages := ec2.NewDescribeSpotPriceHistoryPaginator(client, &ec2.DescribeSpotPriceHistoryInput{
 		InstanceTypes:       instanceTypes,
 		ProductDescriptions: products,
 		StartTime:           aws.Time(time.Now().Add(-spotLookback)),
 	})
-	if err != nil {
-		return nil, err
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			pageErr = err
+			break
+		}
+		history = append(history, page.SpotPriceHistory...)
 	}
 
 	type sample struct {
@@ -367,7 +376,7 @@ func (p *Provider) fetchSpot(ctx context.Context, region string, specs []viewerp
 		when  time.Time
 	}
 	latest := map[string]sample{}
-	for _, item := range out.SpotPriceHistory {
+	for _, item := range history {
 		if item.SpotPrice == nil || item.AvailabilityZone == nil {
 			continue
 		}
@@ -390,7 +399,7 @@ func (p *Provider) fetchSpot(ctx context.Context, region string, specs []viewerp
 	for key, s := range latest {
 		prices[key] = s.price
 	}
-	return prices, nil
+	return prices, pageErr
 }
 
 func (p *Provider) pricingClient(ctx context.Context) (pricingAPI, error) {
