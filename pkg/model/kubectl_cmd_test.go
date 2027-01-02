@@ -53,18 +53,49 @@ func TestKubectlStaysInClusterWithoutAContext(t *testing.T) {
 	}
 }
 
-func TestScaleNamesTheAPIGroup(t *testing.T) {
+// runFakeScale scales down a StatefulSet with a shell script in place of kubectl.
+func runFakeScale(t *testing.T, script string) podMutationMsg {
+	t.Helper()
 	dir := t.TempDir()
-	log := filepath.Join(dir, "log")
-	script := "#!/bin/sh\necho \"$@\" >> '" + log + "'\ncase \"$*\" in *\" get \"*) printf 3;; esac\n"
-	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(script), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte("#!/bin/sh\n"+script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
 	u := NewPodsUIModel("cpu=dsc", nil)
 	u.SetKubectlConfig("/dev/null", "demo")
+	return u.scaleWorkloadCmd(ownedPod("apps/v1", "StatefulSet", "web"), -1)().(podMutationMsg)
+}
 
-	msg := u.scaleWorkloadCmd(ownedPod("apps/v1", "StatefulSet", "web"), -1)().(podMutationMsg)
+func TestScaleIgnoresKubectlWarnings(t *testing.T) {
+	msg := runFakeScale(t, "echo 'E0102 memcache.go:287] metrics.k8s.io/v1beta1: unavailable' >&2\ncase \"$*\" in *\" get \"*) printf 3;; esac\n")
+	if msg.err != nil || msg.status != "Scaled statefulset web to 2." {
+		t.Fatalf("status = %q, err = %v, want a scale to 2", msg.status, msg.err)
+	}
+}
+
+func TestScaleShowsWhyTheLookupFailed(t *testing.T) {
+	msg := runFakeScale(t, "echo 'Error from server (Forbidden): no' >&2\nexit 1\n")
+	if msg.err == nil || msg.err.Error() != "scale lookup failed: Error from server (Forbidden): no" {
+		t.Fatalf("err = %v, want the reason from kubectl", msg.err)
+	}
+}
+
+func TestScaleStopsWhenTheReplicaCountMoved(t *testing.T) {
+	// The answer of kubectl 1.36 when --current-replicas does not match.
+	msg := runFakeScale(t, `case "$*" in
+*" get "*) printf 3;;
+*--current-replicas=3*) echo "error: Expected replicas to be 3, was 10" >&2; exit 1;;
+esac
+`)
+	want := "statefulset web not scaled: its replica count just changed, maybe by an autoscaler (Expected replicas to be 3, was 10)"
+	if msg.err == nil || msg.err.Error() != want {
+		t.Fatalf("status = %q, err = %v, want %q", msg.status, msg.err, want)
+	}
+}
+
+func TestScaleNamesTheAPIGroup(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "log")
+	msg := runFakeScale(t, "echo \"$@\" >> '"+log+"'\ncase \"$*\" in *\" get \"*) printf 3;; esac\n")
 	if msg.err != nil {
 		t.Fatal(msg.err)
 	}
@@ -72,7 +103,7 @@ func TestScaleNamesTheAPIGroup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "scale statefulset.apps/web -n default --replicas=2"; !strings.Contains(string(got), want) {
+	if want := "scale statefulset.apps/web -n default --current-replicas=3 --replicas=2"; !strings.Contains(string(got), want) {
 		t.Fatalf("kubectl calls = %q, want %q", got, want)
 	}
 }

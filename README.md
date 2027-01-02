@@ -352,6 +352,8 @@ Press `enter` on the selected pod to open the popup menu.
 
 Scale actions appear only when the selected pod belongs to a scalable workload such as a Deployment or StatefulSet.
 
+If something else, such as an autoscaler, changes the replica count at the same moment, the viewer does not scale and tells you so. Check the new count, then try again. Scaling needs `get` and `update` on the workload's `scale` subresource, see [docs/rbac.md](docs/rbac.md).
+
 If a pod has multiple regular containers, `exec` and `logs` first open a container picker.
 
 Dangerous actions use a confirmation step. The confirm popup supports:
