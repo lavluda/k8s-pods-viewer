@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -212,7 +213,9 @@ func (u *PodsUIModel) ensureSelectedPod(pods []*Pod) int {
 			}
 		}
 		reason := "is gone"
-		if _, ok := u.cluster.GetPod(u.selectedPod.namespace, u.selectedPod.name); ok && strings.TrimSpace(u.filterQuery) != "" {
+		if slices.ContainsFunc(u.cluster.VisiblePods(), func(p *Pod) bool {
+			return p.Namespace() == u.selectedPod.namespace && p.Name() == u.selectedPod.name
+		}) {
 			reason = "no longer matches the filter"
 		}
 		u.closeLostPodMenu(reason)
