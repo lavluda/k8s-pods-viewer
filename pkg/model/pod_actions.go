@@ -15,9 +15,11 @@ limitations under the License.
 package model
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -212,7 +214,9 @@ func (u *PodsUIModel) ensureSelectedPod(pods []*Pod) int {
 			}
 		}
 		reason := "is gone"
-		if _, ok := u.cluster.GetPod(u.selectedPod.namespace, u.selectedPod.name); ok && strings.TrimSpace(u.filterQuery) != "" {
+		if slices.ContainsFunc(u.cluster.VisiblePods(), func(p *Pod) bool {
+			return p.Namespace() == u.selectedPod.namespace && p.Name() == u.selectedPod.name
+		}) {
 			reason = "no longer matches the filter"
 		}
 		u.closeLostPodMenu(reason)
@@ -795,11 +799,13 @@ func (u *PodsUIModel) scaleWorkloadCmd(pod *Pod, delta int) tea.Cmd {
 	return func() tea.Msg {
 		getArgs := u.kubectlArgs("get", workloadRef, "-n", namespace, "-o", "jsonpath={.spec.replicas}")
 		getCmd := u.kubectl(getArgs...)
-		currentOutput, err := getCmd.CombinedOutput()
+		// Not CombinedOutput: kubectl prints warnings to stderr even when it succeeds.
+		currentOutput, err := getCmd.Output()
 		if err != nil {
-			body := strings.TrimSpace(string(currentOutput))
-			if body == "" {
-				body = err.Error()
+			body := err.Error()
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) && len(exitErr.Stderr) > 0 {
+				body = strings.TrimSpace(string(exitErr.Stderr))
 			}
 			return podMutationMsg{err: fmt.Errorf("scale lookup failed: %s", body)}
 		}
@@ -819,13 +825,18 @@ func (u *PodsUIModel) scaleWorkloadCmd(pod *Pod, delta int) tea.Cmd {
 			targetReplicas = 0
 		}
 
-		scaleArgs := u.kubectlArgs("scale", workloadRef, "-n", namespace, fmt.Sprintf("--replicas=%d", targetReplicas))
+		scaleArgs := u.kubectlArgs("scale", workloadRef, "-n", namespace,
+			fmt.Sprintf("--current-replicas=%d", currentReplicas), fmt.Sprintf("--replicas=%d", targetReplicas))
 		scaleCmd := u.kubectl(scaleArgs...)
 		scaleOutput, err := scaleCmd.CombinedOutput()
 		if err != nil {
 			body := strings.TrimSpace(string(scaleOutput))
 			if body == "" {
 				body = err.Error()
+			}
+			if _, moved, ok := strings.Cut(body, "Expected replicas to be "); ok {
+				return podMutationMsg{err: fmt.Errorf("%s %s not scaled: its replica count just changed, maybe by an autoscaler (Expected replicas to be %s)",
+					strings.ToLower(kind), workloadName, moved)}
 			}
 			return podMutationMsg{err: fmt.Errorf("scale failed: %s", body)}
 		}

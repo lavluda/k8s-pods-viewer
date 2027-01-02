@@ -1141,6 +1141,20 @@ func TestPodsUIModelTellsFilteredPodsFromGoneOnes(t *testing.T) {
 	}
 }
 
+func TestPodsUIModelTellsPodsOfAGoneNodeFromFilteredOnes(t *testing.T) {
+	uiModel := newSelectionTestModel(t)
+	uiModel.filterQuery = "db"
+	uiModel.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !uiModel.actionMenuOpen {
+		t.Fatal("no menu to lose")
+	}
+	uiModel.Cluster().DeleteNode("node-a")
+	uiModel.View()
+	if got := uiModel.currentStatus(); !strings.Contains(got, "is gone") {
+		t.Fatalf("status = %q, want it to say the pod is gone", got)
+	}
+}
+
 func TestPodsUIModelStripsControlsBeforeFittingWidth(t *testing.T) {
 	const width = 100
 	hostile := "\x1b]52;c;" + strings.Repeat("A", 300) + "\x07\u202eevil\u2066"

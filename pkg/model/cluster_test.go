@@ -183,7 +183,7 @@ func TestClusterAddPod(t *testing.T) {
 
 }
 
-func TestClusterDeleteNodeDeletesPods(t *testing.T) {
+func TestClusterDeleteNodeHidesPods(t *testing.T) {
 	cluster := model.NewCluster()
 
 	// add a node and pod bound to that node
@@ -207,7 +207,7 @@ func TestClusterDeleteNodeDeletesPods(t *testing.T) {
 		t.Errorf("expected 2 CPU used, got %s", got.String())
 	}
 
-	// deleting the node should clear all of the usage of pods that were bound to the node
+	// deleting the node should hide its pods and clear all of their usage
 	cluster.DeleteNode("mynode")
 
 	if got := cluster.Stats().TotalPods; got != 0 {
@@ -217,6 +217,36 @@ func TestClusterDeleteNodeDeletesPods(t *testing.T) {
 		t.Errorf("expected 0 CPU used, got %s", got.String())
 	}
 
+}
+
+func TestClusterPodsReturnWithTheirNode(t *testing.T) {
+	cluster := model.NewCluster()
+	addNode := func() { cluster.AddNode(model.NewNode(testNode("mynode"))).Show() }
+	addNode()
+	for _, name := range []string{"stays", "deleted"} {
+		p := testPod("default", name)
+		p.Spec.NodeName = "mynode"
+		cluster.AddPod(model.NewPod(p))
+	}
+
+	cluster.DeleteNode("mynode")
+	if got := len(cluster.VisiblePods()); got != 0 {
+		t.Fatalf("VisiblePods() without the node = %d, want 0", got)
+	}
+	if st := cluster.Stats(); st.TotalPods != 0 || st.BoundPodCount != 0 || len(st.PodsByPhase) != 0 || len(st.UsedResources) != 0 {
+		t.Fatalf("Stats() without the node still counts its pods: %+v", st)
+	}
+	// The pod watch goes on while the node is away.
+	cluster.DeletePod("default", "deleted")
+
+	addNode()
+	pods := cluster.VisiblePods()
+	if len(pods) != 1 || pods[0].Name() != "stays" {
+		t.Fatalf("VisiblePods() after the node came back = %v, want only the running pod", pods)
+	}
+	if got := cluster.Stats().UsedResources["cpu"]; got.Cmp(resource.MustParse("2")) != 0 {
+		t.Fatalf("requests after the node came back = %s, want 2", got.String())
+	}
 }
 
 func TestClusterShowsScheduledPodsWhenNodeDataUnavailable(t *testing.T) {

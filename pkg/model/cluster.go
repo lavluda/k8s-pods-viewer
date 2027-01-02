@@ -69,22 +69,11 @@ func (c *Cluster) AddNode(node *Node) *Node {
 	return node
 }
 
+// DeleteNode forgets the node but keeps its pods, hidden while their node is
+// unknown: the node can come back, and the pod watch reports real deletions.
 func (c *Cluster) DeleteNode(name string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	n, ok := c.nodes[name]
-	if !ok {
-		return
-	}
-	var podsToDelete []objectKey
-	for k, p := range c.pods {
-		if p.NodeName() == n.node.Name {
-			podsToDelete = append(podsToDelete, k)
-		}
-	}
-	for _, k := range podsToDelete {
-		delete(c.pods, k)
-	}
 	delete(c.nodes, name)
 }
 
